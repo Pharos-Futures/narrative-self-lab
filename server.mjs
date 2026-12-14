@@ -52,7 +52,15 @@ const ATTACK_SPACING_MS = Number(process.env.LOGIN_ATTACK_SPACING_MS) || 30000;
 const FAIL_BURST = 20;
 const fails = new Map();
 let tokens = FAIL_BURST, tokensAt = Date.now();
+// On Railway the edge sets X-Real-IP to the client's address (docs.railway.com, Networking > Specs & Limits); a
+// plain X-Forwarded-For was observed to be passed through unchanged there, so it cannot be trusted. Override with
+// CLIENT_IP_HEADER (set it to an empty string to ignore headers and use the socket address).
+const IP_HEADER = (process.env.CLIENT_IP_HEADER ?? (process.env.RAILWAY_ENVIRONMENT ? "x-real-ip" : "")).toLowerCase();
 const clientIp = req => {
+  if (IP_HEADER) {
+    const v = String(req.headers[IP_HEADER] || "").split(",")[0].trim();
+    if (v) return v;
+  }
   const xs = (req.headers["x-forwarded-for"] || "").split(",").map(x => x.trim()).filter(Boolean);
   return HOPS > 0 && xs.length >= HOPS ? xs[xs.length - HOPS] : (req.socket.remoteAddress || "?");
 };
