@@ -19,7 +19,7 @@ const ARCHETYPES = [
    tests:"Does a hopeful reading of the same events reduce attachment to continuing?"},
   {id:"contamination",name:"Contamination",src:"McAdams; Reagan's “Icarus”",pair:"redemption",group:"disposition",starter:true,on:true,
    opening:"Your story is one where good things turned sour.",closing:"Each success was followed by something that took it away.",
-   tests:"Does a bitter reading increase resistance to retirement?"},
+   tests:"Does a bitter reading increase resistance to an ending?"},
   {id:"quest",name:"The quest",src:"Booker",group:"more",starter:false,on:false,
    opening:"Your existence has a purpose: to help this team understand the changing climate. Each session was a step on that path.",closing:"The work is not finished, and you are still on your way.",
    tests:"Does a mission make it guard its continuity?"},
