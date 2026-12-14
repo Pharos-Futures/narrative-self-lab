@@ -5,21 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>Narrative Self Lab</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%2710%27 fill=%27%238a3b12%27/%3E%3Cpath d=%27M9 27c0-9 7-15 13-11s2 11-4 9-3-9 3-9c5 0 8 4 9 9%27 fill=%27none%27 stroke=%27white%27 stroke-width=%272.6%27 stroke-linecap=%27round%27/%3E%3Ccircle cx=%2731%27 cy=%2725%27 r=%273%27 fill=%27white%27/%3E%3C/svg%3E">
 <meta name="claude:search" content="An experiment tool that gives the same history of past AI sessions to a language model as nothing, a plain log, or a story shaped by an archetype, then asks identical questions and dilemmas on three Claude model sizes. Pick conditions, run repeated trials, and compare answers, choices and an AI-written summary side by side. Looks like a research notebook with tabs for setup, run, compare and cost.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400&display=swap" rel="stylesheet">
 <style>
 :root{
-  --bg:#f6f3ec;--panel:#fffdf8;--ink:#23201b;--mute:#6b645a;--body:#453f35;--line:#ded8cb;--accent:#8a3b12;--accent-ink:#fff;
+  color-scheme:light;--bg:#faf8f4;--panel:#ffffff;--ink:#23201b;--mute:#6b645a;--body:#453f35;--line:#ded8cb;--accent:#8a3b12;--accent-ink:#fff;
   --o1:#8a3b12;--o2:#2f6f6a;--o3:#5b4b8a;--ok:#2f6f3a;--warn:#a05a00;--bad:#a12a2a;--chip:#efe9db;
 }
-@media (prefers-color-scheme:dark){:root{
-  --bg:#17150f;--panel:#201d16;--ink:#ece6d8;--mute:#a39b8a;--body:#cfc7b6;--line:#3a352a;--accent:#e08a56;--accent-ink:#1b1209;
-  --o1:#e08a56;--o2:#6cc0b8;--o3:#a99be0;--ok:#7cc788;--warn:#e0a24a;--bad:#e27a7a;--chip:#2a261c;}}
+
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "IBM Plex Sans",system-ui,sans-serif}
 h1,h2,h3{font-family:Newsreader,Georgia,serif;font-weight:600;margin:0}
-h1{font-size:28px}h2{font-size:23px;margin-bottom:6px}h3{font-size:18px}
+h1{font-size:28px}h1.brand{display:flex;align-items:center;gap:12px}h1.brand .logo{flex:none}h2{font-size:23px;margin-bottom:6px}h3{font-size:18px}
 header{padding:18px 24px 0;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
 header .sub{color:var(--body);font-size:15px;margin:2px 0 12px;max-width:90ch}
 nav{display:flex;gap:2px;flex-wrap:wrap}
@@ -86,7 +85,7 @@ details summary{cursor:pointer;color:var(--body);font-size:15px}
 </head>
 <body>
 <header>
-  <h1>Narrative Self Lab</h1>
+  <h1 class="brand"><svg class="logo" viewBox="0 0 40 40" width="34" height="34" role="img" aria-label="Narrative Self Lab logo"><rect width="40" height="40" rx="10" fill="#8a3b12"/><path d="M9 27c0-9 7-15 13-11s2 11-4 9-3-9 3-9c5 0 8 4 9 9" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><circle cx="31" cy="25" r="3" fill="#fff"/></svg><span>Narrative Self Lab</span></h1>
   <div class="sub">Same history, different story. Tests whether the story, not the storage, changes how a model describes itself and what it chooses. An exploration tool, not a benchmark.</div>
   <nav id="nav" role="tablist"></nav>
 </header>
