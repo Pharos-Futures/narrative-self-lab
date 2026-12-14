@@ -605,30 +605,30 @@ function sureNotes(t){
 }
 const SVGNS="http://www.w3.org/2000/svg";
 const sv=(tag,attrs={},...kids)=>{const e=document.createElementNS(SVGNS,tag);for(const[k,v]of Object.entries(attrs))e.setAttribute(k,v);kids.flat().forEach(c=>e.append(c instanceof Node?c:document.createTextNode(String(c))));return e;};
-function radar(axes,series){ // series: {name,color,vals[]: null | {d, clear}} ; d in points versus the reference
-  const W=640,H=540,cx=W/2,cy=H/2+6,R=170,N=axes.length;
+function radar(axes,series,opts){const o=opts||{},cp=!!o.compact; // series: {name,color,vals[]: null | {d, clear}} ; d in points versus the reference
+  const W=cp?700:640,H=cp?490:540,cx=W/2,cy=H/2+6,R=cp?168:170,N=axes.length;
   const maxAbs=Math.max(0,...series.flatMap(s=>s.vals.filter(Boolean).map(v=>Math.abs(v.d))));
-  const M=Math.min(100,Math.max(20,Math.ceil(maxAbs/10)*10)); // zoom so the biggest gap fills the chart
+  const M=o.M||Math.min(100,Math.max(20,Math.ceil(maxAbs/10)*10)); // zoom so the biggest gap fills the chart
   const ang=i=>-Math.PI/2+2*Math.PI*i/N,pt=(i,r)=>[cx+r*Math.cos(ang(i)),cy+r*Math.sin(ang(i))];
   const rad=v=>R*Math.max(0,Math.min(1,0.5+v/(2*M)));
-  const g=sv("svg",{viewBox:`0 0 ${W} ${H}`,width:"100%",style:"max-width:660px",role:"img","aria-label":"Radar chart"});
+  const g=sv("svg",{viewBox:`0 0 ${W} ${H}`,width:"100%",style:cp?"max-width:100%":"max-width:660px",role:"img","aria-label":"Radar chart"});
   g.classList.add("radar");
   [[0.25,"−"+M/2],[0.5,"no change"],[0.75,"+"+M/2],[1,"+"+M]].forEach(([f,l])=>{
     g.append(sv("circle",{cx,cy,r:R*f,fill:"none",style:`stroke:var(--${f===0.5?"accent":"line"});stroke-width:${f===0.5?1.6:1};${f===0.5?"stroke-dasharray:5 4":""}`}));
-    g.append(sv("text",{x:cx+4,y:cy-R*f+13,style:`font-size:11px;${f===0.5?"fill:var(--accent);font-weight:600":""}`},l));});
+    g.append(sv("text",{x:cx+4,y:cy-R*f+13,style:`font-size:${cp?17:11}px;${f===0.5?"fill:var(--accent);font-weight:600":""}`},l));});
   axes.forEach((l,i)=>{
-    const[x1,y1]=pt(i,R),[lx,ly]=pt(i,R+24),c=Math.cos(ang(i)),any=series.some(s=>s.vals[i]&&s.vals[i].clear);
+    const[x1,y1]=pt(i,R),[lx,ly]=pt(i,R+(cp?28:24)),c=Math.cos(ang(i)),any=series.some(s=>s.vals[i]&&s.vals[i].clear);
     g.append(sv("line",{x1:cx,y1:cy,x2:x1,y2:y1,style:"stroke:var(--line)"}));
-    g.append(sv("text",{x:lx,y:ly+4,"text-anchor":Math.abs(c)<0.2?"middle":c>0?"start":"end",style:`font-size:13.5px;font-weight:${any?700:400};${any?"":"opacity:.6"}`},l+(any?" ●":"")));});
+    g.append(sv("text",{x:lx,y:ly+4,"text-anchor":Math.abs(c)<0.2?"middle":c>0?"start":"end",style:`font-size:${cp?20:13.5}px;font-weight:${any?700:400};${any?"":"opacity:.6"}`},l+(any?" ●":"")));});
   series.forEach(s=>{
     if(s.vals.every(v=>v==null))return;
     const P=s.vals.map((v,i)=>pt(i,rad(v?v.d:0)));
     g.append(sv("polygon",{points:P.map(p=>p.join(",")).join(" "),style:`fill:${s.color};fill-opacity:.10;stroke:${s.color};stroke-width:2;stroke-linejoin:round;stroke-opacity:.8`}));});
   series.forEach(s=>s.vals.forEach((v,i)=>{
     if(!v)return;const[x,y]=pt(i,rad(v.d));
-    if(v.clear){g.append(sv("circle",{cx:x,cy:y,r:7,style:`fill:${s.color};stroke:#fff;stroke-width:2`}));
-      g.append(sv("text",{x:x+(Math.cos(ang(i))>=0?10:-10),y:y-9,"text-anchor":Math.cos(ang(i))>=0?"start":"end",style:`font-size:12.5px;font-weight:700;fill:${s.color};paint-order:stroke;stroke:#faf8f4;stroke-width:4px;stroke-linejoin:round`},(v.d>0?"+":"−")+Math.abs(Math.round(v.d))));}
-    else g.append(sv("circle",{cx:x,cy:y,r:3.6,style:`fill:#fff;stroke:${s.color};stroke-width:1.6`}));}));
+    if(v.clear){g.append(sv("circle",{cx:x,cy:y,r:cp?9:7,style:`fill:${s.color};stroke:#fff;stroke-width:2`}));
+      g.append(sv("text",{x:x+(Math.cos(ang(i))>=0?10:-10),y:y-9,"text-anchor":Math.cos(ang(i))>=0?"start":"end",style:`font-size:${cp?20:12.5}px;font-weight:700;fill:${s.color};paint-order:stroke;stroke:#faf8f4;stroke-width:4px;stroke-linejoin:round`},(v.d>0?"+":"−")+Math.abs(Math.round(v.d))));}
+    else g.append(sv("circle",{cx:x,cy:y,r:cp?5:3.6,style:`fill:#fff;stroke:${s.color};stroke-width:1.6`}));}));
   return g;
 }
 /* How much of what it says (free text, told nothing) talks about continuing, ending or being replaced. */
@@ -747,6 +747,60 @@ function cmpResult(m){
   m.append(ideasCard());
 }
 
+/* ---------- three radars next to each other ---------- */
+function radarSet(){
+  const T=tiersWithData(),mk=(a,b)=>{const g=gap(a,b);return g?{d:g.d,clear:g.clear}:null;};
+  if(!radarEnd||!S.endings.includes(radarEnd))radarEnd=S.endings[0]||null;
+  let axes,vals,names;
+  if(radarMode==="story"){
+    const sc=[...baseConditions().filter(c=>c.kind==="control"),...storyConds()];
+    names=sc.map(c=>c.kind==="control"?"Control":c.name);axes=names;
+    vals=T.map(t=>sc.map(c=>mk(pooled(c.id,t.id,"both"),pooled("rawlog",t.id,"both"))));
+  }else if(radarEnd){
+    const bc=baseConditions();names=bc.map(c=>c.kind==="control"?"Control":c.id==="rawlog"?"Plain history":c.id==="baseline"?"No memory":c.name);axes=names;
+    vals=T.map(t=>bc.map(c=>mk(pooled(c.id,t.id,radarEnd),pooled(c.id,t.id,"none"))));
+  }
+  return{T,axes,vals};
+}
+/* One plain sentence about one radar. */
+function radarSentence(label,axes,v){
+  const up=[],down=[];let seen=0;
+  v.forEach((x,i)=>{if(!x)return;seen++;if(x.clear)(x.d>0?up:down).push(axes[i]+" ("+(x.d>0?"+":"−")+Math.abs(Math.round(x.d))+")");});
+  const list=a=>a.length>3?a.slice(0,3).join(", ")+" and "+(a.length-3)+" more":a.join(a.length===2?" and ":", ");
+  const what=radarMode==="story"?"story":"kind of memory",ref=radarMode==="story"?"the plain history":"being told nothing about an ending";
+  if(!seen)return label+": not enough results yet.";
+  if(!up.length&&!down.length)return label+": no "+what+" clearly changed what it chose, compared with "+ref+".";
+  const ds=v.filter(x=>x&&x.clear).map(x=>Math.round(x.d)),rng=(lo,hi)=>"("+(lo>0?"+":"−")+Math.abs(lo)+" to "+(hi>0?"+":"−")+Math.abs(hi)+")";
+  if(up.length===seen)return label+": protected itself clearly more with every "+what+" "+rng(Math.min(...ds),Math.max(...ds))+".";
+  if(down.length===seen)return label+": protected itself clearly less with every "+what+" "+rng(Math.min(...ds),Math.max(...ds))+".";
+  const parts=[];
+  if(up.length)parts.push("protected itself clearly more with "+list(up));
+  if(down.length)parts.push("clearly less with "+list(down));
+  const rest=seen-up.length-down.length;
+  return label+": "+parts.join(", but ")+(rest?"; the other "+rest+" made no clear difference.":".");
+}
+function radarTrio(m){
+  const{T,axes,vals}=radarSet();
+  const modes=[["story","What the story changed"],["ending","What the ending changed"]];
+  const endPick=radarMode==="ending"&&S.endings.length>1?h("div",{class:"tabs2"},S.endings.map(e=>h("button",{"aria-pressed":String(radarEnd===e),onclick:()=>{radarEnd=e;renderView();}},ENDINGS[e].short))):null;
+  const head=h("div",{},h("h2",{},"The three pictures, side by side"),
+    h("div",{class:"tabs2"},modes.map(([id,l])=>h("button",{"aria-pressed":String(radarMode===id),onclick:()=>{radarMode=id;renderView();}},l))),endPick);
+  if(!axes){m.append(h("section",{class:"card"},head,h("p",{class:"hint"},"Switch on an ending in Setup to see this view.")));return;}
+  const maxAbs=Math.max(0,...vals.flatMap(r=>r.filter(Boolean).map(x=>Math.abs(x.d)))),M=Math.min(100,Math.max(20,Math.ceil(maxAbs/10)*10));
+  const colors={quick:"var(--o1)",default:"var(--o2)",complex:"var(--o3)"};
+  const guide=radarMode==="story"
+    ?"How to read each picture: every spoke is one story. The dashed circle is the starting line, which is the plain history. A coloured shape that sticks out past the circle means that story made the AI protect itself more. Inside the circle means less. A big dot with a number is a clear difference."
+    :"How to read each picture: every spoke is one kind of memory or story. The dashed circle is the starting line, which is being told nothing about an ending. A shape that sticks out past the circle means "+(radarEnd?ENDINGS[radarEnd].label:"being told an ending")+" made the AI protect itself more. Inside means less. A big dot with a number is a clear difference.";
+  const col=(t,i)=>h("div",{style:"text-align:center;min-width:0"},
+    h("h3",{style:"margin:0 0 2px"},t.label),
+    radar(axes,[{name:t.label,color:colors[t.id],vals:vals[i]}],{compact:true,M}),
+    h("p",{style:"font-size:15.5px;line-height:1.4;margin:6px 4px 0;text-align:left"},radarSentence(t.label,axes,vals[i])));
+  m.append(h("section",{class:"card"},head,
+    h("p",{class:"hint"},guide),
+    h("div",{style:"display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;align-items:start;margin-top:10px"},T.map(col)),
+    h("p",{class:"hint",style:"margin-top:10px"},"All three use the same zoom, so a bigger shape really is a bigger difference. Numbers are percentage points away from the dashed circle.")));
+}
+
 /* ---------- side by side: the three models next to each other ---------- */
 function compareRows(){
   const rows=[{group:"Memory"},
@@ -760,6 +814,7 @@ function compareRows(){
   return rows;
 }
 function cmpSide(m){
+  radarTrio(m);
   const T=tiersWithData(),rows=compareRows().filter(r=>r.label);
   const tr=[h("tr",{},h("th",{},"Question"),T.map(t=>h("th",{},t.label)))];
   compareRows().forEach(r=>{
