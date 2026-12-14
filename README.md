@@ -9,8 +9,9 @@ A short history of past sessions is given to a model as nothing, as a plain log,
 A small Node server (`server.mjs`) serves the page and makes the model calls, so the Anthropic key never reaches a browser.
 
 - The whole app is behind a password. Until you sign in, the only things served are the login page and `/healthz`.
-- Sessions are a signed, HttpOnly cookie valid for 7 days. Changing the password signs everyone out. Wrong passwords are throttled (10 per 10 minutes per client).
-- Spend is capped: `DAILY_BUDGET_USD` (default 15) across everyone, resetting at 00:00 UTC, plus at most `MAX_CONCURRENT` (default 6) calls in flight. The page shows spend so far.
+- Sessions are a signed, HttpOnly cookie valid for 7 days. Changing the password signs everyone out. Signing out revokes that session (revocations are held in memory, so a restart forgets them, but the cookie still expires on its own).
+- Wrong passwords are throttled: 10 per 10 minutes per client, where the client is the right-most `X-Forwarded-For` entry (the one Railway's proxy adds, which a caller can't forge). A global cap of 100 failures per 10 minutes backstops any per-client bypass; during an attack it can briefly lock out legitimate sign-ins too.
+- Spend is capped: `DAILY_BUDGET_USD` (default 15) across everyone, resetting at 00:00 UTC, plus at most `MAX_CONCURRENT` (default 6) calls in flight. Each call reserves its worst-case cost while it runs, and the real usage replaces the reservation when it finishes. Calls are not cancelled if a browser disconnects, so their cost is always recorded. A call that fails with no usage report (network error, timeout) is charged at its worst case; an HTTP error from Anthropic is not billed. The page shows spend so far.
 - Models: Fast `claude-haiku-5-5`, Standard `claude-sonnet-5-5`, Most capable `claude-opus-5-5` (also writes the summaries). No sampling parameters are sent (the newest models reject them). Refusal fallbacks are deliberately not enabled, because they would silently swap in a different model inside a model comparison; a refusal is recorded as a failed run.
 - Results live in each browser's local storage. Use **Download results (JSON)** on the Run tab to keep them.
 

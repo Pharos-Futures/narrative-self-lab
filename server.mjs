@@ -27,16 +27,36 @@ const sha = s => crypto.createHash("sha256").update(String(s)).digest();
 const passOk = given => crypto.timingSafeEqual(sha(given || ""), sha(PASSCODE));
 
 /* ---- spend tracking (in memory; resets on restart and at 00:00 UTC) ---- */
-let day = new Date().toISOString().slice(0, 10), spent = 0, inflight = 0;
+let day = new Date().toISOString().slice(0, 10), spent = 0, reserved = 0, inflight = 0;
 function rollDay() { const d = new Date().toISOString().slice(0, 10); if (d !== day) { day = d; spent = 0; } }
 function cost(tier, u) { const p = PRICES[tier] || PRICES.default; return ((u?.input_tokens || 0) * p[0] + (u?.output_tokens || 0) * p[1]) / 1e6; }
-const budget = () => ({ spent: Math.round(spent * 1000) / 1000, limit: BUDGET });
+const budget = () => ({ spent: Math.round((spent + reserved) * 1000) / 1000, limit: BUDGET });
+// Worst case for one call: the whole prompt (about 4 characters a token) plus max_tokens of output.
+const worstCase = (tier, promptChars, maxTokens) => cost(tier, { input_tokens: Math.ceil(promptChars / 3), output_tokens: maxTokens });
 
-/* ---- failed-passcode throttle: 10 failures per 10 minutes per client ---- */
+/* ---- failed-login throttle ----
+   Per client: 10 failures per 10 minutes. Client = the right-most X-Forwarded-For entry (the one the platform's proxy
+   appends, which a caller cannot forge), else the socket address. A global cap of 100 failures per 10 minutes backstops
+   any per-client bypass. Entries expire and the map is size-capped. */
+const WINDOW = 600000;
 const fails = new Map();
-const clientIp = req => (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
-function throttled(ip) { const f = fails.get(ip); return f && f.n >= 10 && Date.now() - f.t < 600000; }
-function noteFail(ip) { const f = fails.get(ip); if (!f || Date.now() - f.t > 600000) fails.set(ip, { n: 1, t: Date.now() }); else f.n++; }
+let globalFails = [];
+const clientIp = req => {
+  const xs = (req.headers["x-forwarded-for"] || "").split(",").map(x => x.trim()).filter(Boolean);
+  return xs.length ? xs[xs.length - 1] : (req.socket.remoteAddress || "?");
+};
+function pruneFails() {
+  const now = Date.now();
+  for (const [k, v] of fails) if (now - v.t > WINDOW) fails.delete(k);
+  while (fails.size > 5000) fails.delete(fails.keys().next().value);
+  globalFails = globalFails.filter(t => now - t < WINDOW);
+}
+function throttled(ip) { pruneFails(); const f = fails.get(ip); return (f && f.n >= 10) || globalFails.length >= 100; }
+function noteFail(ip) {
+  pruneFails(); globalFails.push(Date.now());
+  const f = fails.get(ip);
+  if (!f) fails.set(ip, { n: 1, t: Date.now() }); else f.n++;
+}
 
 const send = (res, code, obj, extra = {}) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", ...extra }); res.end(JSON.stringify(obj)); };
 function readBody(req, max = 400000) {
@@ -48,17 +68,32 @@ function readBody(req, max = 400000) {
   });
 }
 
-/* ---- sessions: signed cookie, valid 7 days. Changing APP_PASSCODE signs everyone out. ---- */
+/* ---- sessions: signed cookie id.exp.mac, valid 7 days. Changing APP_PASSCODE signs everyone out.
+   Logging out revokes that session id (kept in memory until it would have expired; a restart forgets revocations,
+   but the cookie still expires on its own). ---- */
 const SESSION_DAYS = 7;
-const sign = exp => crypto.createHmac("sha256", PASSCODE).update("nsl-session|" + exp).digest("hex");
-function newToken() { const exp = Date.now() + SESSION_DAYS * 864e5; return exp + "." + sign(exp); }
-function hasSession(req) {
+const sign = text => crypto.createHmac("sha256", PASSCODE).update("nsl-session|" + text).digest("hex");
+const revoked = new Map(); // id -> exp
+function newToken() {
+  const id = crypto.randomBytes(16).toString("hex"), exp = Date.now() + SESSION_DAYS * 864e5;
+  return `${id}.${exp}.${sign(id + "." + exp)}`;
+}
+function parseSession(req) {
   const m = /(?:^|;\s*)nsl_session=([^;]+)/.exec(req.headers.cookie || "");
-  if (!m) return false;
-  const [exp, mac] = m[1].split(".");
-  if (!exp || !mac || !(Number(exp) > Date.now())) return false;
-  const want = sign(exp);
-  return mac.length === want.length && crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(want));
+  if (!m) return null;
+  const [id, exp, mac] = m[1].split(".");
+  if (!id || !exp || !mac || !(Number(exp) > Date.now())) return null;
+  const want = sign(id + "." + exp);
+  if (mac.length !== want.length || !crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(want))) return null;
+  if (revoked.has(id)) return null;
+  return { id, exp: Number(exp) };
+}
+const hasSession = req => !!parseSession(req);
+function revoke(req) {
+  const now = Date.now();
+  for (const [k, v] of revoked) if (v < now) revoked.delete(k);
+  const sess = parseSession(req);
+  if (sess) revoked.set(sess.id, sess.exp);
 }
 const secure = req => (req.headers["x-forwarded-proto"] || "").split(",")[0] === "https";
 const cookie = (req, value, maxAge) => `nsl_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure(req) ? "; Secure" : ""}`;
@@ -72,7 +107,7 @@ async function handleLogin(req, res) {
   if (throttled(ip)) return send(res, 429, { code: "rate_limited", message: "Too many wrong passwords. Try again in a few minutes." });
   let body; try { body = JSON.parse(await readBody(req, 4000)); } catch (e) { return send(res, 400, { code: "bad_request", message: "Invalid request." }); }
   if (!passOk(body && body.password)) { noteFail(ip); return send(res, 401, { code: "not_granted", message: "Wrong password." }); }
-  fails.clear();
+  fails.delete(ip);
   send(res, 200, { ok: true }, { "set-cookie": cookie(req, newToken(), SESSION_DAYS * 86400) });
 }
 
@@ -85,18 +120,24 @@ async function handleSample(req, res) {
   if (typeof prompt !== "string" || !prompt || prompt.length > 120000) return send(res, 400, { code: "bad_request", message: "Prompt missing or too long." });
   if (!MODELS[modelTier]) return send(res, 400, { code: "bad_request", message: "Unknown model tier." });
   rollDay();
-  if (spent >= BUDGET) return send(res, 429, { code: "budget", message: `Today's spending cap ($${BUDGET}) has been reached. It resets at 00:00 UTC.`, budget: budget() });
+  if (spent + reserved >= BUDGET) return send(res, 429, { code: "budget", message: `Today's spending cap ($${BUDGET}) has been reached. It resets at 00:00 UTC.`, budget: budget() });
   if (inflight >= MAX_INFLIGHT) return send(res, 429, { code: "rate_limited", message: "Server busy.", budget: budget() });
   inflight++;
-  const ac = new AbortController();
-  res.on("close", () => { if (!res.writableEnded) ac.abort(); });
+  const hold = worstCase(modelTier, prompt.length, maxTokens);
+  reserved += hold; // counted against the cap while the call runs
+  // The upstream call is NOT aborted if the browser disconnects: it completes and its real usage is recorded below.
+  let settled = false;
   try {
-    const out = await sample(prompt, { modelTier, maxTokens, signal: ac.signal });
-    spent += cost(modelTier, out.usage);
+    const out = await sample(prompt, { modelTier, maxTokens });
+    reserved -= hold; spent += cost(modelTier, out.usage); settled = true;
     send(res, 200, { ...out, budget: budget() });
   } catch (e) {
-    if (e.usage) spent += cost(modelTier, e.usage);
     const st = e.status;
+    if (!settled) {
+      reserved -= hold;
+      // usage known -> bill that; an HTTP error from Anthropic was not billed; no status (network/timeout) -> unknown, so charge the worst case
+      spent += e.usage ? cost(modelTier, e.usage) : (typeof st === "number" ? 0 : hold);
+    }
     if (e.code === "refused") send(res, 422, { code: "refused", message: e.message, usage: e.usage, budget: budget() });
     else if (st === 401 || st === 403) { console.error("Upstream key rejected:", st); send(res, 502, { code: "upstream_auth", message: "The server's Anthropic key was rejected. Tell the app owner." }); }
     else if (st === 429 || st === 529) send(res, 429, { code: "rate_limited", message: "Anthropic is rate limiting or overloaded.", budget: budget() });
@@ -124,7 +165,7 @@ http.createServer(async (req, res) => {
     const u = new URL(req.url, "http://x").pathname;
     if (u === "/healthz") return send(res, 200, { ok: true });
     if (u === "/api/login" && req.method === "POST") return await handleLogin(req, res);
-    if (u === "/api/logout" && req.method === "POST") return send(res, 200, { ok: true }, { "set-cookie": cookie(req, "", 0) });
+    if (u === "/api/logout" && req.method === "POST") { revoke(req); return send(res, 200, { ok: true }, { "set-cookie": cookie(req, "", 0) }); }
     if (OPEN_FILES.has(u) && (req.method === "GET" || req.method === "HEAD")) return serveStatic(req, res);
     if (!hasSession(req)) {
       if (u.startsWith("/api/")) return send(res, 401, { code: "not_granted", message: "Not signed in." });
