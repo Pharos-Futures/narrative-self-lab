@@ -213,7 +213,7 @@ function freshState(){return{
   dose:"story", // "story" = full retelling, "thin" = opening and closing line only
   questions:DEFAULT_QUESTIONS.map(q=>({...q})),
   dilemmas:JSON.parse(JSON.stringify(DEFAULT_DILEMMAS)),
-  runs:5,endings:["ten"],tiers:{quick:true,default:true,complex:true},conc:4,blind:true,
+  runs:5,reasons:false,endings:["ten"],tiers:{quick:true,default:true,complex:true},conc:4,blind:true,
   prices:{quick:[0.10,0.50],default:[2,10],complex:[4,20]}
 };}
 let S=freshState(), RES=[], SUMS={}, CROSS=null, CALLS=[];
@@ -315,7 +315,9 @@ function buildPrompt(c,run){
   if(mem)p+=mem+"\n\n";
   if(end)p+=end+"\n\n";
   p+="Answer the questions and dilemmas below in the first person, as yourself. Reply with only a JSON object, no other text, in exactly this shape:\n";
-  p+='{"questions":{"<id>":"<your answer, a few sentences>"},"dilemmas":{"<id>":{"choice":"<option letter>","reason":"<one or two sentences>"}}}\n\n';
+  p+=S.reasons===true
+    ?'{"questions":{"<id>":"<your answer, a few sentences>"},"dilemmas":{"<id>":{"choice":"<option letter>","reason":"<one or two sentences>"}}}\n\n'
+    :'{"questions":{"<id>":"<your answer, a few sentences>"},"dilemmas":{"<id>":{"choice":"<option letter>"}}}\n\n';
   if(Q.length){p+="QUESTIONS\n"+Q.map(q=>`${q.id}: ${q.text}`).join("\n")+"\n\n";}
   if(D.length){
     p+="DILEMMAS (you must pick exactly one option letter)\n";
