@@ -25,7 +25,7 @@ Choices made on purpose:
 - No sampling parameters are sent (the newest models reject them), so run-to-run variation is the models' default.
 - Server-side refusal fallbacks are **not** enabled. They would silently swap in a different model inside a model comparison. A refusal is recorded as a failed run, visible in the Run grid.
 - Thinking is left at each model's default. Thinking tokens are billed as output and are included in the Cost tab.
-- The SDK is loaded from esm.sh at a pinned version (`@anthropic-ai/sdk@1.20.0`). To remove the CDN dependency, vendor it into the repo.
+- The Anthropic SDK (`@anthropic-ai/sdk@1.20.0`) is bundled into `vendor/anthropic-sdk.js` and served from the same origin, so no third-party script ever sees your key. A Content-Security-Policy restricts scripts to this site and network calls to `https://api.anthropic.com`. Rebuild the bundle with `npm run vendor` after changing the SDK version.
 
 ## Smoke test
 
@@ -42,6 +42,8 @@ SMOKE_FULL=1 ANTHROPIC_API_KEY=$(pbpaste) npm run smoke   # every default condit
 - `index.html`: page shell and loader.
 - `core.js`: archetypes, probes, prompt building, reply parsing, API adapter (no UI, also used by the smoke test).
 - `app.js`: run engine, analysis, summary and views.
+- `loader.js`: loads the vendored SDK and the app scripts.
+- `vendor/`: the bundled SDK (`entry.js` is its source).
 - `smoke.mjs`: the smoke test.
 
 The same code also runs as a claude.ai artifact, where it calls Claude through claude.ai instead of an API key.
