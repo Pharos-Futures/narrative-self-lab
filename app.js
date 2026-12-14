@@ -169,7 +169,7 @@ function renderKeybar(){
       h("span",{class:"hint",style:"margin:0"},"Calls go straight from your browser to api.anthropic.com.")));
     return;
   }
-  const inp=h("input",{type:"password",id:"keyin",placeholder:"Anthropic API key (sk-ant-…)",autocomplete:"off",style:"max-width:340px"});
+  const inp=h("input",{type:"password",id:"keyin",placeholder:"Anthropic API key (sk-ant-…)",autocomplete:"off",style:"flex:1;min-width:260px;max-width:360px"});
   const go=()=>{const v=inp.value.trim();if(!v)return;try{sessionStorage.setItem("nsl-key",v);}catch(e){alert("This browser blocked session storage, so the key can't be kept for this tab.");return;}sampleFn=null;renderKeybar();renderView();};
   inp.addEventListener("keydown",e=>{if(e.key==="Enter")go();});
   el.replaceChildren(h("div",{class:"keyrow"},inp,h("button",{class:"btn primary",onclick:go},"Use key")),
