@@ -13,13 +13,13 @@ if (!key) { console.error("Set ANTHROPIC_API_KEY (e.g. ANTHROPIC_API_KEY=$(pbpas
 const S = core.S();
 const sample = createSampler(Anthropic, key);
 const all = core.allConditions();
-const conds = process.env.SMOKE_FULL ? all : all.filter(c => ["baseline", "rawlog", "redemption", "redemption@end"].includes(c.id));
+const conds = process.env.SMOKE_FULL ? all : all.filter(c => ["baseline", "rawlog", "control", "redemption", "redemption@end"].includes(c.id));
 const jobs = [];
 for (const t of core.TIERS) for (const c of conds) jobs.push({ t: t.id, c });
 
 const rows = [];
 async function one({ t, c }) {
-  const { prompt, maps } = core.buildPrompt(c);
+  const { prompt, maps } = core.buildPrompt(c, 1);
   const t0 = Date.now();
   const row = { tier: t, model: core.MODELS[t], cond: c.id, ok: false };
   try {

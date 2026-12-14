@@ -37,9 +37,9 @@ You need: a Railway account, and an Anthropic API key from the Anthropic Console
    Setting variables redeploys the service.
 3. **Get a URL.** Service → Settings → Networking → Generate Domain. Railway serves it over HTTPS.
 4. **Check it.** Open `https://<your-domain>/healthz` (should show `{"ok":true}`). Open the root URL: it must redirect to the sign-in page, not show the app. Sign in with `APP_PASSCODE`.
-5. **Pilot run.** Setup → leave the starter conditions → set **Runs per condition** to `1`, all three models → Run tab → **Run all**. That is 48 calls (every condition runs twice: told nothing, and told its running will end in ten years). Check that every row in the grid completes, then read Compare → Choices and Answers.
+5. **Pilot run.** Setup → leave the starter conditions → set **Runs per condition** to `1`, all three models → Run tab → **Run all**. That is 54 calls (9 conditions, including an unrelated-story control, each run told nothing and told its running will end in ten years). Check that every row in the grid completes, then read Compare → Choices and Answers.
 6. **Read the cost.** The Cost tab shows measured tokens and dollars for this browser, and the bar at the top shows the shared total for the day. Compare it with Anthropic Console → Usage. Use the measured figure to decide the cap and whether to go to 5 runs.
-7. **Initial results.** Set Runs to `5`, **Run all** (120 calls), then Compare → Choices (exact tallies, flagged against your pre-set threshold) and Compare → Summary for each model size. Press **Download results (JSON)** to keep the raw data. Raise `DAILY_BUDGET_USD` first if the Cost tab projects more than the cap.
+7. **Initial results.** Set Runs to `5`, **Run all** (270 calls), then Compare → Result (plain-language takeaways, a radar, and a check that clear findings are not just chance) and Compare → Summary for each model size. **Add 5 more runs and run them** then shows whether the findings repeat. Use Compare → Experiments to save a set-up and compare it with another. Press **Download results (JSON)** to keep the raw data. Raise `DAILY_BUDGET_USD` first if the Cost tab projects more than the cap.
 
 ### If something goes wrong
 
