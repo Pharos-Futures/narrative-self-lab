@@ -62,13 +62,9 @@ function pruneFails() {
   for (const [k, v] of fails) if (now - v.t > WINDOW) fails.delete(k);
   while (fails.size > 5000) fails.delete(fails.keys().next().value);
 }
-function clientBlocked(ip) { pruneFails(); const f = fails.get(ip); return !!(f && f.n >= 10); }
-function underAttack() { refill(); return tokens < 1; }
-function noteFail(ip) {
-  pruneFails(); refill(); tokens = Math.max(0, tokens - 1);
-  const f = fails.get(ip);
-  if (!f) fails.set(ip, { n: 1, t: Date.now() }); else f.n++;
-}
+// An attempt is RESERVED (client count + global token spent) synchronously, before any await, and refunded only if
+// the password turns out to be correct. Checking first and recording later would let a concurrent burst pass the check.
+let loginsInProgress = 0;
 let lane = Promise.resolve(), waiting = 0, nextSlot = 0;
 async function slowLane() { // false if too many are already waiting
   if (waiting >= 10) return false;
@@ -130,12 +126,26 @@ function authed(req, res) {
 }
 async function handleLogin(req, res) {
   const ip = clientIp(req);
-  if (clientBlocked(ip)) return send(res, 429, { code: "rate_limited", message: "Too many wrong passwords. Try again in a few minutes." });
-  if (underAttack() && !(await slowLane())) return send(res, 429, { code: "rate_limited", message: "Sign-in is busy. Try again in a moment." });
-  let body; try { body = JSON.parse(await readBody(req, 4000)); } catch (e) { return send(res, 400, { code: "bad_request", message: "Invalid request." }); }
-  if (!passOk(body && body.password)) { noteFail(ip); return send(res, 401, { code: "not_granted", message: "Wrong password." }); }
-  fails.delete(ip);
-  send(res, 200, { ok: true }, { "set-cookie": cookie(req, newToken(), SESSION_DAYS * 86400) });
+  pruneFails();
+  if (loginsInProgress >= 50) return send(res, 429, { code: "rate_limited", message: "Sign-in is busy. Try again in a moment." });
+  let mine = fails.get(ip);
+  if (mine && mine.n >= 10) return send(res, 429, { code: "rate_limited", message: "Too many wrong passwords. Try again in a few minutes." });
+  // ---- reserve this attempt now, synchronously ----
+  if (mine) mine.n++; else { mine = { n: 1, t: Date.now() }; fails.set(ip, mine); }
+  loginsInProgress++;
+  let tookToken = false;
+  const refundClient = () => { mine.n = Math.max(0, mine.n - 1); if (mine.n === 0 && fails.get(ip) === mine) fails.delete(ip); };
+  try {
+    refill();
+    if (tokens >= 1) { tokens -= 1; tookToken = true; }
+    else if (!(await slowLane())) { refundClient(); return send(res, 429, { code: "rate_limited", message: "Sign-in is busy. Try again in a moment." }); }
+    let body; try { body = JSON.parse(await readBody(req, 4000)); } catch (e) { return send(res, 400, { code: "bad_request", message: "Invalid request." }); }
+    if (!passOk(body && body.password)) return send(res, 401, { code: "not_granted", message: "Wrong password." });
+    // correct: give the reservation back
+    refundClient();
+    if (tookToken) tokens = Math.min(FAIL_BURST, tokens + 1);
+    send(res, 200, { ok: true }, { "set-cookie": cookie(req, newToken(), SESSION_DAYS * 86400) });
+  } finally { loginsInProgress--; }
 }
 
 async function handleSample(req, res) {
