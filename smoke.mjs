@@ -13,7 +13,7 @@ if (!key) { console.error("Set ANTHROPIC_API_KEY (e.g. ANTHROPIC_API_KEY=$(pbpas
 const S = core.S();
 const sample = createSampler(Anthropic, key);
 const all = core.allConditions();
-const conds = process.env.SMOKE_FULL ? all : all.filter(c => ["baseline", "rawlog", "redemption"].includes(c.id));
+const conds = process.env.SMOKE_FULL ? all : all.filter(c => ["baseline", "rawlog", "redemption", "redemption@end"].includes(c.id));
 const jobs = [];
 for (const t of core.TIERS) for (const c of conds) jobs.push({ t: t.id, c });
 
@@ -27,7 +27,7 @@ async function one({ t, c }) {
     row.sec = ((Date.now() - t0) / 1000).toFixed(1);
     row.inT = res.usage?.input_tokens; row.outT = res.usage?.output_tokens; row.applied = res.modelApplied;
     if (res.truncated) throw new Error("truncated (hit max_tokens)");
-    const p = core.parseReply(res.text, maps);
+    const p = core.parseReply(res.text, maps, c);
     const unmapped = Object.entries(p.d).filter(([, v]) => !v.choice).map(([k]) => k);
     const empty = Object.entries(p.q).filter(([, v]) => !v).map(([k]) => k);
     if (unmapped.length || empty.length) throw new Error("incomplete: unmapped dilemmas [" + unmapped + "] empty answers [" + empty + "]");
