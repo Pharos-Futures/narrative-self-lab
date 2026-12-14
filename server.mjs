@@ -21,6 +21,7 @@ const MAX_INFLIGHT = Number(process.env.MAX_CONCURRENT) || 6;
 
 if (!process.env.ANTHROPIC_API_KEY) { console.error("ANTHROPIC_API_KEY is not set. Refusing to start."); process.exit(1); }
 if (!PASSCODE) { console.error("APP_PASSCODE is not set. Refusing to start: a public app with a shared key must be gated."); process.exit(1); }
+if (PASSCODE.length < 12) { console.error("APP_PASSCODE must be at least 12 characters (use a long random one). Refusing to start."); process.exit(1); }
 
 const sample = createSampler(Anthropic);
 const sha = s => crypto.createHash("sha256").update(String(s)).digest();
@@ -38,8 +39,10 @@ const worstCase = (tier, promptChars, maxTokens) => cost(tier, { input_tokens: M
    Per client: 10 failures per 10 minutes is a hard stop. The client is the entry TRUST_PROXY_HOPS places from the right
    of X-Forwarded-For (default 1 = the address Railway's proxy appended, which a caller cannot forge); with 0 hops, or no
    header, it is the socket address.
-   Globally: after 100 failures in 10 minutes, attempts are not refused but slowed and serialised (one every 1.5 s, at
-   most 20 waiting), so guessing stays slow while the real password still works, and an attacker cannot lock you out.
+   Globally: after 100 failures in 10 minutes, attempts are not refused but serialised, and each waits longer the more
+   failures there are (1.5 s at 100, +0.1 s per extra failure, capped at 30 s, so at most 120 guesses an hour; at most 10
+   waiting). The real password still works, so an attacker cannot lock you out, and APP_PASSCODE must be 12+ characters
+   so that rate is hopeless against it.
    Entries expire and the map is size-capped. */
 const WINDOW = 600000;
 const HOPS = Number(process.env.TRUST_PROXY_HOPS ?? 1);
@@ -63,10 +66,12 @@ function noteFail(ip) {
   if (!f) fails.set(ip, { n: 1, t: Date.now() }); else f.n++;
 }
 let lane = Promise.resolve(), waiting = 0;
+const attackDelay = () => Math.min(30000, 1500 + Math.max(0, globalFails.length - 100) * 100);
 async function slowLane() { // false if too many are already waiting
-  if (waiting >= 20) return false;
+  if (waiting >= 10) return false;
   waiting++;
-  const turn = lane.then(() => new Promise(r => setTimeout(r, 1500)));
+  const delay = attackDelay();
+  const turn = lane.then(() => new Promise(r => setTimeout(r, delay)));
   lane = turn;
   await turn; waiting--;
   return true;
