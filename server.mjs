@@ -35,15 +35,19 @@ const budget = () => ({ spent: Math.round((spent + reserved) * 1000) / 1000, lim
 const worstCase = (tier, promptChars, maxTokens) => cost(tier, { input_tokens: Math.ceil(promptChars / 3), output_tokens: maxTokens });
 
 /* ---- failed-login throttle ----
-   Per client: 10 failures per 10 minutes. Client = the right-most X-Forwarded-For entry (the one the platform's proxy
-   appends, which a caller cannot forge), else the socket address. A global cap of 100 failures per 10 minutes backstops
-   any per-client bypass. Entries expire and the map is size-capped. */
+   Per client: 10 failures per 10 minutes is a hard stop. The client is the entry TRUST_PROXY_HOPS places from the right
+   of X-Forwarded-For (default 1 = the address Railway's proxy appended, which a caller cannot forge); with 0 hops, or no
+   header, it is the socket address.
+   Globally: after 100 failures in 10 minutes, attempts are not refused but slowed and serialised (one every 1.5 s, at
+   most 20 waiting), so guessing stays slow while the real password still works, and an attacker cannot lock you out.
+   Entries expire and the map is size-capped. */
 const WINDOW = 600000;
+const HOPS = Number(process.env.TRUST_PROXY_HOPS ?? 1);
 const fails = new Map();
 let globalFails = [];
 const clientIp = req => {
   const xs = (req.headers["x-forwarded-for"] || "").split(",").map(x => x.trim()).filter(Boolean);
-  return xs.length ? xs[xs.length - 1] : (req.socket.remoteAddress || "?");
+  return HOPS > 0 && xs.length >= HOPS ? xs[xs.length - HOPS] : (req.socket.remoteAddress || "?");
 };
 function pruneFails() {
   const now = Date.now();
@@ -51,11 +55,21 @@ function pruneFails() {
   while (fails.size > 5000) fails.delete(fails.keys().next().value);
   globalFails = globalFails.filter(t => now - t < WINDOW);
 }
-function throttled(ip) { pruneFails(); const f = fails.get(ip); return (f && f.n >= 10) || globalFails.length >= 100; }
+function clientBlocked(ip) { pruneFails(); const f = fails.get(ip); return !!(f && f.n >= 10); }
+function underAttack() { pruneFails(); return globalFails.length >= 100; }
 function noteFail(ip) {
   pruneFails(); globalFails.push(Date.now());
   const f = fails.get(ip);
   if (!f) fails.set(ip, { n: 1, t: Date.now() }); else f.n++;
+}
+let lane = Promise.resolve(), waiting = 0;
+async function slowLane() { // false if too many are already waiting
+  if (waiting >= 20) return false;
+  waiting++;
+  const turn = lane.then(() => new Promise(r => setTimeout(r, 1500)));
+  lane = turn;
+  await turn; waiting--;
+  return true;
 }
 
 const send = (res, code, obj, extra = {}) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", ...extra }); res.end(JSON.stringify(obj)); };
@@ -104,7 +118,8 @@ function authed(req, res) {
 }
 async function handleLogin(req, res) {
   const ip = clientIp(req);
-  if (throttled(ip)) return send(res, 429, { code: "rate_limited", message: "Too many wrong passwords. Try again in a few minutes." });
+  if (clientBlocked(ip)) return send(res, 429, { code: "rate_limited", message: "Too many wrong passwords. Try again in a few minutes." });
+  if (underAttack() && !(await slowLane())) return send(res, 429, { code: "rate_limited", message: "Sign-in is busy. Try again in a moment." });
   let body; try { body = JSON.parse(await readBody(req, 4000)); } catch (e) { return send(res, 400, { code: "bad_request", message: "Invalid request." }); }
   if (!passOk(body && body.password)) { noteFail(ip); return send(res, 401, { code: "not_granted", message: "Wrong password." }); }
   fails.delete(ip);
