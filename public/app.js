@@ -52,7 +52,7 @@ async function doJob(job,sample){
       if(e&&e.usage){rec.inT=e.usage.input_tokens;rec.outT=e.usage.output_tokens;}
       CALLS.push({tier:job.t,ms:rec.ms,inC:rec.inC,outC:rec.outC,inT:rec.inT,outT:rec.outT,kind:"probe",ok:false});
       if(code==="refused"){store(rec);return;}
-      if(code==="not_granted"||code==="budget"||code==="upstream_auth"){runMsg=IS_ARTIFACT?"Permission to call Claude was declined. Run stopped.":"Run stopped. "+(e.message||"Not allowed.");abortCtl.abort();return;}
+      if(code==="not_granted"||code==="budget"||code==="upstream_auth"||code==="billing"){runMsg=IS_ARTIFACT?"Permission to call Claude was declined. Run stopped.":"Run stopped. "+(e.message||"Not allowed.");abortCtl.abort();return;}
       if(code==="rate_limited"){runMsg="Rate limited; backing off.";await sleep(5000*attempt);continue;}
       if(attempt===4){store(rec);return;}
       await sleep(800);

@@ -184,6 +184,7 @@ async function handleSample(req, res) {
     }
     if (e.code === "refused") send(res, 422, { code: "refused", message: e.message, usage: e.usage, budget: budget() });
     else if (st === 401 || st === 403) { console.error("Upstream key rejected:", st); send(res, 502, { code: "upstream_auth", message: "The server's Anthropic key was rejected. Tell the app owner." }); }
+    else if (st === 400 && /credit balance/i.test(e.message || "")) { console.error("Anthropic account is out of credit"); send(res, 402, { code: "billing", message: "The Anthropic account behind this app has no credit left. Add credits in the Anthropic Console (Plans & Billing), then run again." }); }
     else if (st === 429 || st === 529) send(res, 429, { code: "rate_limited", message: "Anthropic is rate limiting or overloaded.", budget: budget() });
     else { console.error("sample error:", st, e.message); send(res, 500, { code: "error", message: e.message || "Upstream error." }); }
   } finally { inflight--; }
