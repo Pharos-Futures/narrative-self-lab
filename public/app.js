@@ -355,7 +355,15 @@ function renderProgress(){
     const fail=RES.filter(r=>r.cond===c.id&&r.tier===t.id&&!r.ok).length;
     return h("td",{},h("div",{class:"prog"},(()=>{const i=h("i");i.style.width=(100*done/S.runs)+"%";return i;})()),
       h("span",{class:"mono"},`${done}/${S.runs}`),fail?h("span",{class:"bad mono"},` · ${fail} failed`):null);})));}
-  el.replaceChildren(h("table",{},rows));
+  const fails=RES.filter(r=>!r.ok&&r.run<=S.runs);
+  const groups=new Map();
+  fails.forEach(r=>{const k=r.err||"unknown error";if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r);});
+  const failPanel=groups.size?h("div",{class:"notice",style:"margin-top:12px"},
+    h("b",{},`${fails.length} failed call${fails.length===1?"":"s"}, ${groups.size} kind${groups.size===1?"":"s"} of error`),
+    [...groups].sort((x,y)=>y[1].length-x[1].length).slice(0,6).map(([msg,rs])=>h("div",{style:"margin-top:6px"},
+      h("span",{class:"mono"},`${rs.length}× `),h("span",{},msg.length>260?msg.slice(0,260)+"…":msg),
+      h("div",{class:"hint",style:"margin:0"},[...new Set(rs.map(r=>tierLabel(r.tier)))].join(", ")+" · "+[...new Set(rs.map(r=>(allConditions().find(c=>c.id===r.cond)||{name:r.cond}).name))].slice(0,5).join(", ")+(new Set(rs.map(r=>r.cond)).size>5?", …":""))))):null;
+  el.replaceChildren(h("table",{},rows),failPanel);
 }
 
 function viewCompare(m){
