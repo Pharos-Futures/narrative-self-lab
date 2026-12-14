@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://api.anthropic.com; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>Narrative Self Lab</title>
 <meta name="claude:search" content="An experiment tool that gives the same history of past AI sessions to a language model as nothing, a plain log, or a story shaped by an archetype, then asks identical questions and dilemmas on three Claude model sizes. Pick conditions, run repeated trials, and compare answers, choices and an AI-written summary side by side. Looks like a research notebook with tabs for setup, run, compare and cost.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -85,6 +85,7 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 <div id="keybar" style="display:none"></div>
 <main id="main"></main>
 
-<script src="loader.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

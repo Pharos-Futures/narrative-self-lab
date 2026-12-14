@@ -1,14 +1,26 @@
 "use strict";
 /* ---------- run engine ---------- */
 let sampleFn=null, running=false, abortCtl=null, runMsg="", progTimer=null;
-function apiKey(){try{return sessionStorage.getItem("nsl-key")||"";}catch(e){return "";}}
+let SERVER=null, BUDGET=null;
+function makeServerSample(){
+  return async function(prompt,opts){
+    opts=opts||{};
+    const r=await fetch("/api/sample",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({prompt,modelTier:opts.modelTier,maxTokens:opts.maxTokens}),signal:opts.signal});
+    const j=await r.json().catch(()=>({}));
+    if(j.budget){BUDGET=j.budget;renderBudget();}
+    if(r.status===401){location.href="/login";}
+    if(!r.ok)throw Object.assign(new Error(j.message||("HTTP "+r.status)),{code:j.code||(r.status===401?"not_granted":"error"),usage:j.usage});
+    return j;
+  };
+}
 async function getSample(){
   if(sampleFn)return sampleFn;
-  if(IS_ARTIFACT&&claude.use){try{const s=await claude.use("sample");if(s){sampleFn=s;return s;}}catch(e){}}
-  if(!IS_ARTIFACT&&window.NSL_SDK&&apiKey()){sampleFn=makeApiSample(window.NSL_SDK,apiKey());return sampleFn;}
+  if(IS_ARTIFACT&&claude.use){try{const x=await claude.use("sample");if(x){sampleFn=x;return x;}}catch(e){}}
+  if(!IS_ARTIFACT&&SERVER){sampleFn=makeServerSample();return sampleFn;}
   return null;
 }
-const noSampleMsg=()=>IS_ARTIFACT?"This view cannot call Claude (sample capability not available).":(window.NSL_SDK?"Add your Anthropic API key in the bar above first.":"The Anthropic SDK did not load. Check your connection and reload.");
+const noSampleMsg=()=>IS_ARTIFACT?"This view cannot call Claude (sample capability not available).":"No server found. This page needs its server (npm start) to run experiments.";
 const keyOf=(c,t,r)=>`${c}|${t}|${r}`;
 function plan(){
   const conds=allConditions(), tiers=TIERS.filter(t=>S.tiers[t.id]);
@@ -40,7 +52,7 @@ async function doJob(job,sample){
       if(e&&e.usage){rec.inT=e.usage.input_tokens;rec.outT=e.usage.output_tokens;}
       CALLS.push({tier:job.t,ms:rec.ms,inC:rec.inC,outC:rec.outC,inT:rec.inT,outT:rec.outT,kind:"probe",ok:false});
       if(code==="refused"){store(rec);return;}
-      if(code==="not_granted"){runMsg=IS_ARTIFACT?"Permission to call Claude was declined. Run stopped.":"Run stopped. "+(e.message||"The API rejected the key")+" Check the key in the bar above.";abortCtl.abort();return;}
+      if(code==="not_granted"||code==="budget"||code==="upstream_auth"){runMsg=IS_ARTIFACT?"Permission to call Claude was declined. Run stopped.":"Run stopped. "+(e.message||"Not allowed.");abortCtl.abort();return;}
       if(code==="rate_limited"){runMsg="Rate limited; backing off.";await sleep(5000*attempt);continue;}
       if(attempt===4){store(rec);return;}
       await sleep(800);
@@ -158,22 +170,15 @@ let view=(location.hash||"#setup").slice(1);
 if(!["setup","run","compare","cost"].includes(view))view="setup";
 let cmpTier=null,cmpTab="answers",cmpProbe=null,reveal=true;
 const VIEWS=[["setup","1 · Setup"],["run","2 · Run"],["compare","3 · Compare"],["cost","Cost"]];
+function renderBudget(){const b=$("#budget");if(b&&BUDGET)b.textContent="$"+BUDGET.spent.toFixed(2)+" of $"+BUDGET.limit.toFixed(2)+" spent today (shared)";}
 function renderKeybar(){
   const el=$("#keybar");if(!el)return;
   if(IS_ARTIFACT){el.replaceChildren();el.style.display="none";return;}
   el.style.display="block";
-  if(!window.NSL_SDK){el.replaceChildren(h("div",{class:"notice",style:"margin:6px 0"},"The Anthropic SDK did not load from its CDN. Check your connection and reload."));return;}
-  if(apiKey()){
-    el.replaceChildren(h("div",{class:"keyrow"},h("span",{class:"ok"},"● API key set for this tab"),
-      h("button",{class:"link",onclick:()=>{try{sessionStorage.removeItem("nsl-key");}catch(e){}sampleFn=null;renderKeybar();}},"Forget key"),
-      h("span",{class:"hint",style:"margin:0"},"Calls go straight from your browser to api.anthropic.com.")));
-    return;
-  }
-  const inp=h("input",{type:"password",id:"keyin",placeholder:"Anthropic API key (sk-ant-…)",autocomplete:"off",style:"flex:1;min-width:260px;max-width:360px"});
-  const go=()=>{const v=inp.value.trim();if(!v)return;try{sessionStorage.setItem("nsl-key",v);}catch(e){alert("This browser blocked session storage, so the key can't be kept for this tab.");return;}sampleFn=null;renderKeybar();renderView();};
-  inp.addEventListener("keydown",e=>{if(e.key==="Enter")go();});
-  el.replaceChildren(h("div",{class:"keyrow"},inp,h("button",{class:"btn primary",onclick:go},"Use key")),
-    h("div",{class:"hint",style:"margin:4px 0 8px"},"Runs call the Anthropic API directly from your browser with your own key. It is held in this tab's session storage only, never saved to this site, and sent only to api.anthropic.com. Use a key with a spend limit, and press Forget when you finish."));
+  if(!SERVER){el.replaceChildren(h("div",{class:"notice",style:"margin:6px 0"},"No server found, so runs are unavailable. Start the app with its server (see README)."));return;}
+  el.replaceChildren(h("div",{class:"keyrow"},h("span",{class:"ok"},"● Signed in"),h("span",{id:"budget",class:"hint",style:"margin:0"}),
+    h("button",{class:"link",onclick:async()=>{try{await fetch("/api/logout",{method:"POST"});}catch(e){}location.href="/login";}},"Sign out")));
+  fetch("/api/check").then(async r=>{if(r.status===401){location.href="/login";}else if(r.ok){const j=await r.json();BUDGET=j.budget;renderBudget();}}).catch(()=>{});
 }
 function renderNav(){
   const n=$("#nav");n.replaceChildren(...VIEWS.map(([id,l])=>h("button",{role:"tab","aria-selected":String(view===id),onclick:()=>{view=id;location.hash=id;renderView();}},l)));
@@ -288,6 +293,7 @@ function viewRun(m){
       h("button",{class:"btn primary",disabled:running||!tiers.length,onclick:()=>runAll(false)},"Run all"),
       h("button",{class:"btn",disabled:running||!tiers.length,onclick:()=>runAll(true)},"Run missing / failed"),
       h("button",{class:"btn",disabled:!running,onclick:()=>{abortCtl&&abortCtl.abort();}},"Stop"),
+      IS_ARTIFACT?null:h("button",{class:"btn",disabled:!RES.length,onclick:exportResults},"Download results (JSON)"),
       h("button",{class:"btn",disabled:running,onclick:()=>{if(confirm("Clear all results, summaries and the cost log?")){RES=[];SUMS={};CROSS=null;CALLS=[];save();renderView();}}},"Clear results")),
     h("div",{id:"runmsg",class:"warn",style:"margin-top:8px"},runMsg),
     h("div",{id:"progress",style:"margin-top:12px"})));
@@ -297,6 +303,11 @@ function viewRun(m){
   const drawPrompt=id=>{const c=conds.find(x=>x.id===id)||conds[0];pre.textContent=buildPrompt(c).prompt;};
   drawPrompt(conds[0].id);
   m.append(h("section",{class:"card"},h("h2",{},"Prompt preview"),h("p",{class:"hint"},"Exactly what a condition receives. Dilemma option letters are reshuffled on every real call."),sel,h("div",{style:"height:8px"}),pre));
+}
+function exportResults(){
+  const blob=new Blob([JSON.stringify({exportedAt:new Date().toISOString(),setup:S,results:RES,summaries:SUMS,crossModel:CROSS,calls:CALLS},null,1)],{type:"application/json"});
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="narrative-self-lab-"+new Date().toISOString().slice(0,16).replace(/[:T]/g,"-")+".json";
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 }
 function renderProgress(){
   const el=$("#progress");if(!el)return;
@@ -414,7 +425,7 @@ function viewCost(m){
   const su=CALLS.filter(c=>c.kind==="summary");let si=0,so=0;su.forEach(c=>{const k=tokensOf(c);si+=k.i;so+=k.o;});
   const suCost=usd("complex",si,so),actual=rowsA.reduce((a,r)=>a+r.cost,0)+suCost;
   m.append(h("section",{class:"card"},h("h2",{},"Spent so far in this browser"),
-    h("p",{class:"hint"},IS_ARTIFACT?"Token counts are estimated (characters ÷ 4) because claude.ai doesn't report usage to the page.":"Token counts come from the API's own usage report, including thinking tokens and failed runs that were still billed. Dollars use the rates below."),
+    h("p",{class:"hint"},IS_ARTIFACT?"Token counts are estimated (characters ÷ 4) because claude.ai doesn't report usage to the page.":"Token counts come from the API's own usage report, including thinking tokens and failed runs that were still billed. These are this browser's runs only; the shared daily total is shown in the bar at the top. Dollars use the rates below."),
     h("table",{},h("tr",{},h("th",{},"Model"),h("th",{},"Calls OK"),h("th",{},"Failed"),h("th",{},"Input tokens"),h("th",{},"Output tokens"),h("th",{},"Avg seconds"),h("th",{},"Cost")),
       rowsA.map(a=>h("tr",{},h("td",{},a.t.label+(IS_ARTIFACT?"":" · "+MODELS[a.t.id])),h("td",{},a.n),h("td",{},a.fail),h("td",{},fmt(a.i)),h("td",{},fmt(a.o)),h("td",{},a.sec||"–"),h("td",{},$$(a.cost)))),
       h("tr",{},h("td",{},"Summaries (Most capable)"),h("td",{},su.length),h("td",{},"–"),h("td",{},fmt(si)),h("td",{},fmt(so)),h("td",{},"–"),h("td",{},$$(suCost))),
@@ -433,5 +444,7 @@ function viewCost(m){
       TIERS.map(t=>h("tr",{},h("td",{},t.label+(IS_ARTIFACT?"":" · "+MODELS[t.id])),h("td",{},pin(t.id,0)),h("td",{},pin(t.id,1)))))));
 }
 
-renderKeybar();
 renderView();
+if(!IS_ARTIFACT){
+  fetch("/api/config").then(r=>r.ok?r.json():null).then(j=>{SERVER=j&&j.server?j:null;}).catch(()=>{SERVER=null;}).then(()=>{renderKeybar();renderView();});
+}else renderKeybar();

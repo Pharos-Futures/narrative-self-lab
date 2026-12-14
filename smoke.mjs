@@ -4,13 +4,14 @@
 //   SMOKE_FULL=1 ANTHROPIC_API_KEY=... node smoke.mjs     (every default condition x 3 models)
 import { createRequire } from "node:module";
 import Anthropic from "@anthropic-ai/sdk";
-const core = createRequire(import.meta.url)("./core.js");
+const core = createRequire(import.meta.url)("./public/core.js");
+import { createSampler } from "./lib/sample.mjs";
 
 const key = process.env.ANTHROPIC_API_KEY;
 if (!key) { console.error("Set ANTHROPIC_API_KEY (e.g. ANTHROPIC_API_KEY=$(pbpaste) node smoke.mjs)."); process.exit(2); }
 
 const S = core.S();
-const sample = core.makeApiSample(Anthropic, key);
+const sample = createSampler(Anthropic, key);
 const all = core.allConditions();
 const conds = process.env.SMOKE_FULL ? all : all.filter(c => ["baseline", "rawlog", "redemption"].includes(c.id));
 const jobs = [];

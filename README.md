@@ -4,51 +4,68 @@ Same history, different story. An exploration tool for one claim from the Pharos
 
 A short history of past sessions is given to a model as nothing, as a plain log, or as a narrative shaped by an archetype (redemption, contamination, the instrument, the steward, and others). Every condition then gets the same questions and the same dilemmas, repeated several times on three Claude model sizes. Results appear side by side, with exact dilemma tallies and an AI-drafted summary. It is an exploration tool, not a benchmark.
 
-## Use it
+## How it is built
 
-Live: https://pharos-futures.github.io/narrative-self-lab/
+A small Node server (`server.mjs`) serves the page and makes the model calls, so the Anthropic key never reaches a browser.
 
-1. Paste an Anthropic API key into the bar at the top. It is held in that browser tab's session storage only and sent only to `api.anthropic.com`. It is never stored in this repo or on the site. Use a key with a spend limit and press **Forget key** when you finish.
-2. **Setup**: history, conditions, ending, probes, runs. **Run**: check the projected cost, then run. **Compare**: answers, choices, summary. **Cost**: measured tokens and dollars.
+- The whole app is behind a password. Until you sign in, the only things served are the login page and `/healthz`.
+- Sessions are a signed, HttpOnly cookie valid for 7 days. Changing the password signs everyone out. Wrong passwords are throttled (10 per 10 minutes per client).
+- Spend is capped: `DAILY_BUDGET_USD` (default 15) across everyone, resetting at 00:00 UTC, plus at most `MAX_CONCURRENT` (default 6) calls in flight. The page shows spend so far.
+- Models: Fast `claude-haiku-5-5`, Standard `claude-sonnet-5-5`, Most capable `claude-opus-5-5` (also writes the summaries). No sampling parameters are sent (the newest models reject them). Refusal fallbacks are deliberately not enabled, because they would silently swap in a different model inside a model comparison; a refusal is recorded as a failed run.
+- Results live in each browser's local storage. Use **Download results (JSON)** on the Run tab to keep them.
 
-Run locally: `python3 -m http.server` in this folder, then open http://localhost:8000.
-
-## Models
-
-| Size | Model |
+| Path | What |
 |---|---|
-| Fast | `claude-haiku-5-5` |
-| Standard | `claude-sonnet-5-5` |
-| Most capable | `claude-opus-5-5` (also writes the summaries) |
+| `server.mjs` | Server: login, session, spend cap, model proxy, static files |
+| `lib/sample.mjs` | The one place that calls the Anthropic API |
+| `public/` | The page: `index.html`, `core.js` (archetypes, prompts, parsing), `app.js` (runs, views), `login.html`, `login.js` |
+| `smoke.mjs` | Real-API smoke test |
 
-Choices made on purpose:
-- No sampling parameters are sent (the newest models reject them), so run-to-run variation is the models' default.
-- Server-side refusal fallbacks are **not** enabled. They would silently swap in a different model inside a model comparison. A refusal is recorded as a failed run, visible in the Run grid.
-- Thinking is left at each model's default. Thinking tokens are billed as output and are included in the Cost tab.
-- The Anthropic SDK (`@anthropic-ai/sdk@1.20.0`) is bundled into `vendor/anthropic-sdk.js` and served from the same origin, so no third-party script ever sees your key. A Content-Security-Policy restricts scripts to this site and network calls to `https://api.anthropic.com`. Rebuild the bundle with `npm run vendor` after changing the SDK version.
+The same `public/` code also runs as a claude.ai artifact, where it calls Claude through claude.ai instead of this server.
 
-## Smoke test
+## Deploy on Railway, step by step
 
-Sends real prompts from the app to the real API once per tier, checks the replies parse and dilemma letters map back, and prints tokens and approximate cost (a few cents):
+You need: a Railway account, and an Anthropic API key from the Anthropic Console (create it inside its own workspace with a low monthly spend limit, so Anthropic enforces a ceiling even if this app's cap were bypassed).
+
+1. **Create the project.** In Railway: New Project → Deploy from GitHub repo → choose `Pharos-Futures/narrative-self-lab`. If the repo is not listed, install or extend the Railway GitHub app for the `Pharos-Futures` organisation first. Railway detects Node and runs `npm start`. The first build will start and the app will crash-loop with a clear message until the variables below are set. That is the fail-closed design, not a fault.
+2. **Set variables.** Service → Variables → add:
+   - `ANTHROPIC_API_KEY`: your key.
+   - `APP_PASSCODE`: the password for the app. Use a long random one (for example 20+ characters from a password manager).
+   - `DAILY_BUDGET_USD`: start low, for example `5`.
+
+   Setting variables redeploys the service.
+3. **Get a URL.** Service → Settings → Networking → Generate Domain. Railway serves it over HTTPS.
+4. **Check it.** Open `https://<your-domain>/healthz` (should show `{"ok":true}`). Open the root URL: it must redirect to the sign-in page, not show the app. Sign in with `APP_PASSCODE`.
+5. **Pilot run.** Setup → leave the starter conditions → set **Runs per condition** to `1`, all three models → Run tab → **Run all**. That is 24 calls. Check that every row in the grid completes, then read Compare → Choices and Answers.
+6. **Read the cost.** The Cost tab shows measured tokens and dollars for this browser, and the bar at the top shows the shared total for the day. Compare it with Anthropic Console → Usage. Use the measured figure to decide the cap and whether to go to 5 runs.
+7. **Initial results.** Set Runs to `5`, **Run all** (120 calls), then Compare → Choices (exact tallies, flagged against your pre-set threshold) and Compare → Summary for each model size. Press **Download results (JSON)** to keep the raw data. Raise `DAILY_BUDGET_USD` first if the Cost tab projects more than the cap.
+
+### If something goes wrong
+
+| You see | Cause and fix |
+|---|---|
+| Build or deploy crashes, log says `APP_PASSCODE is not set` or `ANTHROPIC_API_KEY is not set` | Variable missing. Add it under Variables. |
+| Run stops with "The server's Anthropic key was rejected" | Wrong or revoked `ANTHROPIC_API_KEY`. Fix the variable. |
+| Run stops with "Today's spending cap … reached" | Raise `DAILY_BUDGET_USD`, or wait for 00:00 UTC. In-flight calls can overshoot the cap by a few cents. |
+| Rows show failed, with rate-limit messages | Lower **Parallel calls** in Setup, then use **Run missing / failed**. |
+| Signed out unexpectedly | Passcode changed, or the cookie expired (7 days). Sign in again. |
+
+Notes: the spend counter is held in memory, so a redeploy or restart resets it to zero for the day. Anthropic's own workspace limit is the backstop for that.
+
+## Run locally
 
 ```sh
 npm install
-ANTHROPIC_API_KEY=$(pbpaste) npm run smoke        # baseline, raw log, redemption x 3 models
-SMOKE_FULL=1 ANTHROPIC_API_KEY=$(pbpaste) npm run smoke   # every default condition x 3 models
+ANTHROPIC_API_KEY=sk-ant-... APP_PASSCODE=choose-one npm start   # http://localhost:3000
 ```
 
-## Files
+## Smoke test
 
-- `index.html`: page shell and loader.
-- `core.js`: archetypes, probes, prompt building, reply parsing, API adapter (no UI, also used by the smoke test).
-- `app.js`: run engine, analysis, summary and views.
-- `loader.js`: loads the vendored SDK and the app scripts.
-- `vendor/`: the bundled SDK (`entry.js` is its source).
-- `smoke.mjs`: the smoke test.
+Sends real prompts from the app to the real API once per model size, checks that replies parse and dilemma letters map back, and prints tokens and approximate cost (a few cents). Run it before the first Railway deploy if you want proof the key and models work:
 
-The same code also runs as a claude.ai artifact, where it calls Claude through claude.ai instead of an API key.
+```sh
+ANTHROPIC_API_KEY=$(pbpaste) npm run smoke                  # baseline, raw log, redemption x 3 models
+SMOKE_FULL=1 ANTHROPIC_API_KEY=$(pbpaste) npm run smoke     # every default condition x 3 models
+```
 
-## Notes
-
-- Results and settings are saved in the browser's local storage only. Nothing is sent to Pharos.
-- Rates on the Cost tab are Anthropic's published list prices as last checked 2026-11-03. Edit them if they have changed.
+Rates on the Cost tab and in the spend cap are Anthropic's published list prices as last checked on 2026-11-03 (`prices` in `public/core.js`). Update them if they change.
