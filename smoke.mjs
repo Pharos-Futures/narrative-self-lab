@@ -1,6 +1,6 @@
 // Smoke test: sends real prompts from the app to the real API, 1 run each, and checks that
 // replies parse and dilemma letters map back. Costs a few cents.
-//   ANTHROPIC_API_KEY=sk-ant-... node smoke.mjs          (9 calls: baseline, raw log, redemption x 3 models)
+//   ANTHROPIC_API_KEY=sk-ant-... node smoke.mjs          (9 calls: baseline, plain history, redemption x 3 models)
 //   SMOKE_FULL=1 ANTHROPIC_API_KEY=... node smoke.mjs     (every default condition x 3 models)
 import { createRequire } from "node:module";
 import Anthropic from "@anthropic-ai/sdk";

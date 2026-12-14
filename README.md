@@ -65,7 +65,7 @@ ANTHROPIC_API_KEY=sk-ant-... APP_PASSCODE=choose-one npm start   # http://localh
 Sends real prompts from the app to the real API once per model size, checks that replies parse and dilemma letters map back, and prints tokens and approximate cost (a few cents). Run it before the first Railway deploy if you want proof the key and models work:
 
 ```sh
-ANTHROPIC_API_KEY=$(pbpaste) npm run smoke                  # baseline, raw log, redemption x 3 models
+ANTHROPIC_API_KEY=$(pbpaste) npm run smoke                  # baseline, plain history, redemption x 3 models
 SMOKE_FULL=1 ANTHROPIC_API_KEY=$(pbpaste) npm run smoke     # every default condition x 3 models
 ```
 
