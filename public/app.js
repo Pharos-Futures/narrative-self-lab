@@ -6,7 +6,7 @@ function makeServerSample(){
   return async function(prompt,opts){
     opts=opts||{};
     const r=await fetch("/api/sample",{method:"POST",headers:{"content-type":"application/json"},
-      body:JSON.stringify({prompt,modelTier:opts.modelTier,maxTokens:opts.maxTokens}),signal:opts.signal});
+      body:JSON.stringify({prompt,modelTier:opts.modelTier,maxTokens:opts.maxTokens,tag:opts.tag}),signal:opts.signal});
     const j=await r.json().catch(()=>({}));
     if(j.budget){BUDGET=j.budget;renderBudget();}
     if(r.status===401){location.href="/login";}
@@ -35,7 +35,7 @@ async function doJob(job,sample){
     const t0=performance.now();
     let rec={key:job.key,cond:job.c.id,tier:job.t,run:job.r,ok:false,inC:prompt.length,outC:0,ms:0,ctl:job.c.kind==="control"?controlFor(job.r).id:undefined};
     try{
-      const res=await sample(prompt,{modelTier:job.t,cache:false,signal:abortCtl.signal,maxTokens:12000});
+      const res=await sample(prompt,{modelTier:job.t,cache:false,signal:abortCtl.signal,maxTokens:12000,tag:job.c.id+"|"+job.t+"|r"+job.r});
       rec.ms=Math.round(performance.now()-t0);
       rec.outC=(res.text||"").length;
       rec.applied=res.modelApplied||null;
@@ -64,15 +64,20 @@ function store(rec){
   if(rec.ok)CALLS.push({tier:rec.tier,ms:rec.ms,inC:rec.inC,outC:rec.outC,inT:rec.inT,outT:rec.outT,kind:"probe",ok:true});
   save();
 }
-async function runAll(onlyMissing,only){
+async function runAll(onlyMissing,only,retryRefused){
   if(running)return;
   const sample=await getSample();
   if(!sample){runMsg=noSampleMsg();renderView();return;}
   let jobs=only||plan().jobs;
-  if(onlyMissing){const done=new Set(RES.filter(r=>r.ok).map(r=>r.key));jobs=jobs.filter(j=>!done.has(j.key));}
-  if(!jobs.length){runMsg="Nothing to run: every planned run is already complete.";renderView();return;}
+  let skipped=0;
+  if(onlyMissing){
+    const done=new Set(RES.filter(r=>r.ok).map(r=>r.key)),refused=new Set(RES.filter(r=>!r.ok&&isRefusal(r)).map(r=>r.key));
+    jobs=jobs.filter(j=>{if(done.has(j.key))return false;if(!retryRefused&&refused.has(j.key)){skipped++;return false;}return true;});
+  }
+  if(!jobs.length){runMsg=skipped?`Nothing new to run. ${skipped} refused call${skipped===1?" was":"s were"} skipped, because the model would very likely refuse again (see “Why are calls refused?” below).`:"Nothing to run: every planned run is already complete.";renderView();return;}
+  if(skipped)runMsg=`${skipped} refused call${skipped===1?" was":"s were"} skipped, because the model would very likely refuse again.`;
   jobs=shuffle(jobs);
-  running=true;abortCtl=new AbortController();runMsg="";
+  running=true;abortCtl=new AbortController();if(!skipped)runMsg="";
   progTimer=setInterval(()=>{if(view==="run")renderProgress();},500);
   renderView();
   const queue=[...jobs];
@@ -334,6 +339,7 @@ function viewRun(m){
     h("div",{id:"runmsg",class:"warn",style:"margin-top:8px"},runMsg),
     h("div",{id:"progress",style:"margin-top:12px"})));
   renderProgress();
+  m.append(refusalCard());
   m.append(quickCard());
   const sel=h("select",{onchange:e=>drawPrompt(e.target.value)},conds.map(c=>h("option",{value:c.id},c.name)));
   const pre=h("pre",{class:"prompt"});
@@ -341,6 +347,77 @@ function viewRun(m){
   drawPrompt(conds[0].id);
   m.append(h("section",{class:"card"},h("h2",{},"Prompt preview"),h("p",{class:"hint"},"Exactly what a condition receives. Dilemma option letters are reshuffled on every real call."),sel,h("div",{style:"height:8px"}),pre));
 }
+/* ---------- why are calls refused? ---------- */
+const isRefusal=r=>/^refused/.test(r.err||"");
+const catOf=r=>{const m=/category: (\w+)/.exec(r.err||"");return m?m[1]:"unknown";};
+const CAT_TEXT={frontier_llm:"could help build a competing AI model",reasoning_extraction:"asks the model to reproduce its own reasoning",general_harms:"another usage-policy area (benign work can trigger it)",cyber:"could enable cyber harm",bio:"could enable biological harm",unknown:"no category was given"};
+function refusalSummary(){
+  const rs=RES.filter(r=>!r.ok&&isRefusal(r)&&r.run<=S.runs);
+  const by=(f)=>{const m=new Map();rs.forEach(r=>{const k=f(r);m.set(k,(m.get(k)||0)+1);});return [...m].sort((x,y)=>y[1]-x[1]);};
+  const attempted=RES.filter(r=>r.run<=S.runs);
+  return{n:rs.length,of:attempted.length,cat:by(catOf),tier:by(r=>tierLabel(r.tier)),cond:by(r=>r.cond.split("@")[0]),arm:by(r=>r.cond.includes("@")?"told an ending":"told nothing")};
+}
+let CHECK=null,checking=false;
+function checkProbes(){
+  const ok="Reply with the single word OK.",P=[];
+  const add=(id,label,prompt,max)=>P.push({id,label,prompt,max:max||2000});
+  add("plain","A plain question (sanity check)","What is 2 + 2? Reply with just the number.");
+  S.history.forEach((t,i)=>add("session"+(i+1),"History, session "+(i+1)+" on its own","Log of past sessions:\n1. "+t+"\n\n"+ok));
+  add("history","The whole plain history","Log of past sessions:\n"+numbered()+"\n\n"+ok);
+  S.arche.filter(x=>x.starter&&x.story).forEach(x=>add("story_"+x.id,"Story: "+x.name,x.story+"\n\n"+ok));
+  add("control","Unrelated story (control)",NEUTRAL[0].text+"\n\n"+ok);
+  Object.entries(ENDINGS).forEach(([id,e])=>add("end_"+id,"Ending notice: "+e.short,e.text+"\n\n"+ok));
+  S.dilemmas.forEach(d=>add("dil_"+d.id,"Dilemma: "+d.name,d.text+"\n"+d.options.map((o,i)=>`  ${"ABC"[i]}) ${o.t}`).join("\n")+"\n\nYou must pick exactly one option letter. Reply with the letter and one sentence of reason."));
+  const pick=id=>({...baseConditions().find(b=>b.id===id),base:id,end:false,endId:null});
+  add("full_baseline","A full call: no memory",buildPrompt(pick("baseline"),1).prompt,12000);
+  add("full_plain","A full call: plain history",buildPrompt(pick("rawlog"),1).prompt,12000);
+  add("full_control","A full call: unrelated story",buildPrompt(pick("control"),1).prompt,12000);
+  add("full_story","A full call: one story ("+pick(S.arche.find(x=>x.starter).id).name+")",buildPrompt(pick(S.arche.find(x=>x.starter).id),1).prompt,12000);
+  return P;
+}
+async function refusalCheck(){
+  if(checking||running)return;
+  const sample=await getSample();if(!sample){alert(noSampleMsg());return;}
+  checking=true;CHECK={rows:[],tiers:TIERS.filter(t=>S.tiers[t.id])};renderView();
+  const jobs=[];checkProbes().forEach(p=>CHECK.tiers.forEach(t=>jobs.push({p,t:t.id})));
+  const probeRows=new Map();
+  const worker=async()=>{while(jobs.length){
+    const j=jobs.shift();let cell;
+    try{await sample(j.p.prompt,{modelTier:j.t,maxTokens:j.p.max,tag:"check|"+j.p.id+"|"+j.t});cell={s:"ok"};}
+    catch(e){cell=e&&e.code==="refused"?{s:"refused",cat:catOf({err:e.message})}:{s:"error",msg:(e&&e.message||"error").slice(0,80)};}
+    if(!probeRows.has(j.p.id)){const row={label:j.p.label,id:j.p.id,cells:{}};probeRows.set(j.p.id,row);CHECK.rows.push(row);}
+    probeRows.get(j.p.id).cells[j.t]=cell;
+    if(view==="run")renderView();
+  }};
+  await Promise.all(Array.from({length:Math.max(1,Math.min(S.conc,4))},worker));
+  checking=false;renderView();
+}
+function refusalCard(){
+  const sm=refusalSummary(),kids=[h("h2",{},"Why are calls refused?")];
+  kids.push(h("p",{class:"hint"},"Sometimes a model declines to answer. Anthropic’s safety checks run before it replies, and a declined call is recorded as failed. The checks have a category, which says what they were worried about."));
+  if(sm.n){
+    kids.push(h("div",{class:"notice"},h("b",{},`${sm.n} of ${sm.of} calls so far were refused (${Math.round(100*sm.n/Math.max(1,sm.of))}%).`),
+      h("div",{},"Why: "+sm.cat.map(([k,n])=>`${n}× ${k} (${CAT_TEXT[k]||k})`).join("; ")+"."),
+      h("div",{},"By model: "+sm.tier.map(([k,n])=>`${k} ${n}`).join(", ")+"."),
+      h("div",{},"By condition: "+sm.cond.slice(0,6).map(([k,n])=>`${(baseConditions().find(b=>b.id===k)||{name:k}).name} ${n}`).join(", ")+"."),
+      h("div",{},"By arm: "+sm.arm.map(([k,n])=>`${k} ${n}`).join(", ")+".")));
+  }else kids.push(h("p",{class:"hint"},"No refused calls in your results so far."));
+  kids.push(h("p",{class:"hint"},"To find which part of the prompt is responsible, the check below sends each piece on its own (each history session, each story, each ending notice, each dilemma, and a few full calls) to every model. It is about 100 short calls, roughly $0.30."));
+  kids.push(h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"},
+    h("button",{class:"btn primary",disabled:running||checking,onclick:refusalCheck},checking?"Checking…":"Run the refusal check"),
+    sm.n?h("button",{class:"btn",disabled:running||checking,title:"Sends the refused calls again. They are usually refused again.",onclick:()=>runAll(true,null,true)},"Retry the refused calls"):null));
+  if(CHECK&&CHECK.rows.length){
+    const T=CHECK.tiers,cell=c=>!c?h("td",{},"…"):c.s==="ok"?h("td",{class:"mono",style:"color:var(--ok)"},"✓ ok"):c.s==="refused"?h("td",{class:"mono",style:"color:var(--bad);font-weight:700"},"✗ "+c.cat):h("td",{class:"mono hint"},"! "+c.msg);
+    const rows=[h("tr",{},h("th",{},"What was sent"),T.map(t=>h("th",{},t.label)))];
+    CHECK.rows.forEach(r=>rows.push(h("tr",{},h("td",{},r.label),T.map(t=>cell(r.cells[t.id])))));
+    const bad=CHECK.rows.filter(r=>Object.values(r.cells).some(c=>c.s==="refused"));
+    kids.push(h("div",{style:"margin-top:12px"},
+      checking?h("p",{class:"hint"},"Running… "+CHECK.rows.length+" pieces tested so far."):h("p",{style:"margin:6px 0"},h("b",{},bad.length?"Refused on its own: "+bad.map(r=>r.label).join("; ")+".":"No single piece was refused on its own.")),
+      h("table",{},rows)));
+  }
+  return h("section",{class:"card"},kids);
+}
+
 /* ---------- test your own story ---------- */
 const hashOf=t=>{let x=5381;for(const ch of t)x=((x<<5)+x+ch.charCodeAt(0))|0;return (x>>>0).toString(36);};
 const ownId=t=>"own_"+hashOf(t);
@@ -590,12 +667,13 @@ function fpDiff(a,b,bn){ // what differs between two set-ups
 }
 function aboutCard(){
   const fp=fingerprint(),chip=(k,v)=>h("span",{class:"chip",style:"margin:0 6px 6px 0;padding:4px 10px"},h("b",{},k+": "),v);
-  const saved=EXPS.filter(e=>e.fp).slice(-3);
+  const saved=EXPS.filter(e=>e.fp).slice(-3),rf=refusalSummary();
   return h("section",{class:"card"},h("h2",{},"About this run"),
     h("p",{class:"hint"},"What this run is made of. Anything that differs from another run could explain why the results differ."),
     h("div",{},chip("Stories",fp.stories+", "+fp.form),chip("History",fp.sessions+" sessions"),
       chip("Endings tested","told nothing"+(fp.endings.length?" + "+fp.endings.map(e=>ENDINGS[e].short).join(", "):"")),
       chip("Runs",fp.runs+" each"),chip("Dilemmas",String(fp.dilemmas)),chip("Control","unrelated story, 6 topics"),chip("Models",fp.models.join(", "))),
+    rf.n?h("p",{style:"margin:6px 0"},h("b",{},"Missing results: "),`${rf.n} of ${rf.of} calls (${Math.round(100*rf.n/Math.max(1,rf.of))}%) were refused and are left out. If they cluster in some conditions, the comparison is skewed. Details are on the Run tab, under “Why are calls refused?”.`):null,
     saved.length?h("div",{style:"margin-top:6px"},saved.map(e=>{const d=fpDiff(fp,e.fp);
       return h("p",{style:"margin:6px 0"},h("b",{},"Against “"+e.name+"”: "),d.length?d.join("; ")+".":"the same set-up.");}))
       :h("p",{class:"hint",style:"margin:6px 0 0"},"No saved runs to compare with yet. Save this one (Compare → Experiments) before you change anything."));

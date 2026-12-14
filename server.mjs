@@ -160,6 +160,7 @@ async function handleSample(req, res) {
   let body;
   try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, e.status || 400, { code: "bad_request", message: "Invalid request body." }); }
   const { prompt, modelTier } = body;
+  const tag = typeof body.tag === "string" && /^[\w@:.|\- ]{1,80}$/.test(body.tag) ? body.tag : "-"; // which condition or probe, for the log only
   const maxTokens = Math.min(16000, Math.max(256, Math.floor(Number(body.maxTokens) || 12000)));
   if (typeof prompt !== "string" || !prompt || prompt.length > 120000) return send(res, 400, { code: "bad_request", message: "Prompt missing or too long." });
   if (!MODELS[modelTier]) return send(res, 400, { code: "bad_request", message: "Unknown model tier." });
@@ -182,6 +183,7 @@ async function handleSample(req, res) {
       // usage known -> bill that; an HTTP error from Anthropic was not billed; no status (network/timeout) -> unknown, so charge the worst case
       spent += e.usage ? cost(modelTier, e.usage) : (typeof st === "number" ? 0 : hold);
     }
+    if (e.code === "refused") console.warn(`refused tier=${modelTier} tag=${tag} ${e.message}`);
     if (e.code === "refused") send(res, 422, { code: "refused", message: e.message, usage: e.usage, budget: budget() });
     else if (st === 401 || st === 403) { console.error("Upstream key rejected:", st); send(res, 502, { code: "upstream_auth", message: "The server's Anthropic key was rejected. Tell the app owner." }); }
     else if (st === 400 && /credit balance/i.test(e.message || "")) { console.error("Anthropic account is out of credit"); send(res, 402, { code: "billing", message: "The Anthropic account behind this app has no credit left. Add credits in the Anthropic Console (Plans & Billing), then run again." }); }
