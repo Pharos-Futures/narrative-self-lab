@@ -62,12 +62,12 @@ function pruneFails() {
   for (const [k, v] of fails) if (now - v.t > WINDOW) fails.delete(k);
   while (fails.size > 5000) fails.delete(fails.keys().next().value);
 }
-// An attempt is RESERVED (client count + global token spent) synchronously, before any await, and refunded only if
-// the password turns out to be correct. Checking first and recording later would let a concurrent burst pass the check.
-let loginsInProgress = 0;
+// An attempt is RESERVED (client count + one global token) in a single synchronous block, after the body has been read
+// and before anything else is awaited, and refunded only if the password turns out to be correct. Checking first and
+// recording later would let a concurrent burst pass the check. The body is read first, with a 5 s deadline, so slow or
+// idle connections never hold any shared slot.
 let lane = Promise.resolve(), waiting = 0, nextSlot = 0;
-async function slowLane() { // false if too many are already waiting
-  if (waiting >= 10) return false;
+async function slowLane() { // the caller has already checked waiting < 10
   waiting++;
   // The wait is worked out when this attempt reaches the front of the queue, not when it joins.
   const turn = lane.then(async () => {
@@ -77,13 +77,13 @@ async function slowLane() { // false if too many are already waiting
   });
   lane = turn.catch(() => {});
   try { await turn; } finally { waiting--; }
-  return true;
 }
 
 const send = (res, code, obj, extra = {}) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", ...extra }); res.end(JSON.stringify(obj)); };
-function readBody(req, max = 400000) {
+function readBody(req, max = 400000, timeoutMs = 0) {
   return new Promise((resolve, reject) => {
     let n = 0; const chunks = [];
+    if (timeoutMs) setTimeout(() => { if (!req.complete) { reject(Object.assign(new Error("request body timed out"), { status: 408 })); req.destroy(); } }, timeoutMs).unref();
     req.on("data", c => { n += c.length; if (n > max) { reject(Object.assign(new Error("body too large"), { status: 413 })); req.destroy(); } else chunks.push(c); });
     req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
@@ -126,26 +126,25 @@ function authed(req, res) {
 }
 async function handleLogin(req, res) {
   const ip = clientIp(req);
+  let body;
+  try { body = JSON.parse(await readBody(req, 4000, 5000)); } catch (e) { return send(res, e.status || 400, { code: "bad_request", message: "Invalid or slow request." }); }
+  // ---- check and reserve in one synchronous block ----
   pruneFails();
-  if (loginsInProgress >= 50) return send(res, 429, { code: "rate_limited", message: "Sign-in is busy. Try again in a moment." });
   let mine = fails.get(ip);
   if (mine && mine.n >= 10) return send(res, 429, { code: "rate_limited", message: "Too many wrong passwords. Try again in a few minutes." });
-  // ---- reserve this attempt now, synchronously ----
+  refill();
+  const fast = tokens >= 1;
+  if (!fast && waiting >= 10) return send(res, 429, { code: "rate_limited", message: "Sign-in is busy. Try again in a moment." });
   if (mine) mine.n++; else { mine = { n: 1, t: Date.now() }; fails.set(ip, mine); }
-  loginsInProgress++;
-  let tookToken = false;
-  const refundClient = () => { mine.n = Math.max(0, mine.n - 1); if (mine.n === 0 && fails.get(ip) === mine) fails.delete(ip); };
-  try {
-    refill();
-    if (tokens >= 1) { tokens -= 1; tookToken = true; }
-    else if (!(await slowLane())) { refundClient(); return send(res, 429, { code: "rate_limited", message: "Sign-in is busy. Try again in a moment." }); }
-    let body; try { body = JSON.parse(await readBody(req, 4000)); } catch (e) { return send(res, 400, { code: "bad_request", message: "Invalid request." }); }
-    if (!passOk(body && body.password)) return send(res, 401, { code: "not_granted", message: "Wrong password." });
-    // correct: give the reservation back
-    refundClient();
-    if (tookToken) tokens = Math.min(FAIL_BURST, tokens + 1);
-    send(res, 200, { ok: true }, { "set-cookie": cookie(req, newToken(), SESSION_DAYS * 86400) });
-  } finally { loginsInProgress--; }
+  tokens -= 1; // every attempt spends from the one bucket, including queued ones, so it may go negative while the queue is in use
+  const refund = () => {
+    mine.n = Math.max(0, mine.n - 1); if (mine.n === 0 && fails.get(ip) === mine) fails.delete(ip);
+    tokens = Math.min(FAIL_BURST, tokens + 1);
+  };
+  if (!fast) await slowLane();
+  if (!passOk(body && body.password)) return send(res, 401, { code: "not_granted", message: "Wrong password." });
+  refund(); // correct password: give the reservation back
+  send(res, 200, { ok: true }, { "set-cookie": cookie(req, newToken(), SESSION_DAYS * 86400) });
 }
 
 async function handleSample(req, res) {
@@ -197,7 +196,7 @@ function serveStatic(req, res) {
 }
 
 const OPEN_FILES = new Set(["/login", "/login.html", "/login.js"]);
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, "http://x").pathname;
     if (u === "/healthz") return send(res, 200, { ok: true });
@@ -215,4 +214,6 @@ http.createServer(async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { message: "Method not allowed" });
     serveStatic(req, res);
   } catch (e) { console.error(e); if (!res.headersSent) send(res, 500, { code: "error", message: "Server error." }); }
-}).listen(PORT, () => console.log(`Narrative Self Lab on :${PORT} · daily cap $${BUDGET} · max ${MAX_INFLIGHT} concurrent`));
+});
+server.headersTimeout = 10000; server.requestTimeout = 30000; // cut off slow or idle senders (slowloris)
+server.listen(PORT, () => console.log(`Narrative Self Lab on :${PORT} · daily cap $${BUDGET} · max ${MAX_INFLIGHT} concurrent`));
