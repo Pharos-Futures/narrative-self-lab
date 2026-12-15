@@ -1082,7 +1082,7 @@ function viewSettings(m){
   const numIn=(k,lo,hi,step)=>{const i=h("input",{type:"number",min:lo,max:hi,step,style:"width:130px",onchange:e=>{SET[k]=+e.target.value;go();}});i.value=SET[k];return i;};
   m.append(h("section",{class:"card"},h("h2",{},"Spending and speed"),
     h("div",{class:"two"},
-      h("div",{},h("b",{},"Daily spending cap ($)"),h("div",{class:"hint",style:"margin:0 0 4px"},"Shared by everyone. Calls stop when today's total reaches it; it resets at 00:00 UTC. OpenRouter's own limit on the key is a second safety net."),numIn("budgetUsd",0,1000,1)),
+      h("div",{},h("b",{},"Daily spending cap ($)"),h("div",{class:"hint",style:"margin:0 0 4px"},"Shared by everyone. Calls stop when today's total reaches it; it resets at 00:00 UTC. It can be set up to $"+((st&&st.budgetCeiling)||100)+"; only the MAX_DAILY_BUDGET_USD variable in Railway raises that ceiling. OpenRouter's own limit on the key is a second safety net."),numIn("budgetUsd",0,(st&&st.budgetCeiling)||100,1)),
       h("div",{},h("b",{},"Calls at once, server-wide"),h("div",{class:"hint",style:"margin:0 0 4px"},"The most model calls the server runs at the same time, across all users. Lower it if a model rate-limits you."),numIn("maxConcurrent",1,20,1))),
     h("div",{style:"margin-top:12px"},h("b",{},"Longest reply to allow (tokens)"),h("div",{class:"hint",style:"margin:0 0 4px"},"Models that think before answering use part of this for thinking. If runs are cut off (“truncated”), raise it."),numIn("maxTokens",1000,32000,1000))));
 

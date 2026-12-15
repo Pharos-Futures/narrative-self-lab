@@ -63,8 +63,11 @@ const passOk = given => crypto.timingSafeEqual(sha(given || ""), sha(PASSCODE));
 /* ---- spend tracking (in memory; resets on restart and at 00:00 UTC) ---- */
 let day = new Date().toISOString().slice(0, 10), spent = 0, reserved = 0, inflight = 0;
 function rollDay() { const d = new Date().toISOString().slice(0, 10); if (d !== day) { day = d; spent = 0; } }
-const BUDGET = () => store.settings.budgetUsd;
-const MAX_INFLIGHT = () => store.settings.maxConcurrent;
+// The Settings page can move the daily cap and the parallel-call limit, but never above these ceilings, which only a
+// Railway variable can change (MAX_DAILY_BUDGET_USD, default 100; the concurrency ceiling is 20).
+const CEILING = Number(process.env.MAX_DAILY_BUDGET_USD) > 0 ? Number(process.env.MAX_DAILY_BUDGET_USD) : 100;
+const BUDGET = () => Math.min(store.settings.budgetUsd, CEILING);
+const MAX_INFLIGHT = () => Math.min(store.settings.maxConcurrent, 20);
 const rates = model => { const m = catalog.byId.get(model); return [m && m.inPerM != null ? m.inPerM : 8, m && m.outPerM != null ? m.outPerM : 40]; }; // $ per million tokens; unknown = assume expensive
 const estimate = (model, u) => { const p = rates(model); return ((u?.input_tokens || 0) * p[0] + (u?.output_tokens || 0) * p[1]) / 1e6; };
 const budget = () => ({ spent: Math.round((spent + reserved) * 1000) / 1000, limit: BUDGET() });
@@ -238,7 +241,7 @@ function validSettings(b) {
   const out = {};
   if (b.models !== undefined) { if (!Array.isArray(b.models) || b.models.length < 1 || b.models.length > 6 || !b.models.every(x => typeof x === "string" && MODEL_RE.test(x)) || new Set(b.models).size !== b.models.length) return "Choose between 1 and 6 different models."; out.models = b.models; }
   if (b.summarizer !== undefined) { if (typeof b.summarizer !== "string" || !MODEL_RE.test(b.summarizer)) return "Unknown summary model."; out.summarizer = b.summarizer; }
-  if (b.budgetUsd !== undefined) { if (!okNum(b.budgetUsd, 0, 1000)) return "The daily cap must be between $0 and $1000."; out.budgetUsd = b.budgetUsd; }
+  if (b.budgetUsd !== undefined) { if (!okNum(b.budgetUsd, 0, CEILING)) return `The daily cap must be between $0 and $${CEILING}. Only the MAX_DAILY_BUDGET_USD variable in Railway can raise that ceiling.`; out.budgetUsd = b.budgetUsd; }
   if (b.maxConcurrent !== undefined) { if (!okNum(b.maxConcurrent, 1, 20)) return "Parallel calls must be between 1 and 20."; out.maxConcurrent = Math.round(b.maxConcurrent); }
   if (b.maxTokens !== undefined) { if (!okNum(b.maxTokens, 1000, 32000)) return "Max output tokens must be between 1000 and 32000."; out.maxTokens = Math.round(b.maxTokens); }
   return out;
@@ -261,7 +264,7 @@ async function handleApi(u, req, res) {
   if (u === "/api/check" && m === "GET") { rollDay(); return send(res, 200, { ok: true, budget: budget() }); }
   if (u === "/api/status" && m === "GET") {
     rollDay(); await loadCatalog();
-    return send(res, 200, { keySet: !!process.env.OPENROUTER_API_KEY, key: await getKeyInfo(), persistent: PERSISTENT, volumeAttached: !!VOL, results: store.res.size, experiments: store.exps.length, budget: budget(), catalogOk: catalog.models.length > 0, catalogError: catalog.error });
+    return send(res, 200, { keySet: !!process.env.OPENROUTER_API_KEY, key: await getKeyInfo(), persistent: PERSISTENT, volumeAttached: !!VOL, results: store.res.size, experiments: store.exps.length, budget: budget(), budgetCeiling: CEILING, catalogOk: catalog.models.length > 0, catalogError: catalog.error });
   }
   if (u === "/api/models" && m === "GET") { await loadCatalog(); return send(res, 200, { models: catalog.models, error: catalog.error }); }
   if (u === "/api/settings" && m === "GET") return send(res, 200, { settings: store.settings });
@@ -273,8 +276,19 @@ async function handleApi(u, req, res) {
   if (u === "/api/test" && m === "POST") {
     if (!process.env.OPENROUTER_API_KEY) return send(res, 200, { ok: false, message: "No OpenRouter key is set on the server yet." });
     const model = store.settings.models[0], t0 = Date.now();
-    try { const o = await sample("Reply with the single word OK.", { model, maxTokens: 300 }); rollDay(); spent += o.cost ?? estimate(model, o.usage); return send(res, 200, { ok: true, model, ms: Date.now() - t0, reply: o.text.trim().slice(0, 40), cost: o.cost ?? null }); }
-    catch (e) { return send(res, 200, { ok: false, model, message: e.status === 401 ? "OpenRouter rejected the key." : e.status === 402 ? "The account or key has no credit left." : String(e.message || e).slice(0, 200) }); }
+    rollDay();
+    if (spent + reserved >= BUDGET()) return send(res, 200, { ok: false, model, message: "Today's spending cap has been reached." });
+    if (inflight >= MAX_INFLIGHT()) return send(res, 200, { ok: false, model, message: "The server is busy with other calls. Try again in a moment." });
+    inflight++;
+    const hold = worstCase(model, 40, 300); reserved += hold; let settled = false;
+    try {
+      const o = await sample("Reply with the single word OK.", { model, maxTokens: 300 });
+      reserved -= hold; spent += o.cost ?? estimate(model, o.usage); settled = true;
+      return send(res, 200, { ok: true, model, ms: Date.now() - t0, reply: o.text.trim().slice(0, 40), cost: o.cost ?? null });
+    } catch (e) {
+      if (!settled) { reserved -= hold; spent += e.cost ?? (e.usage ? estimate(model, e.usage) : (typeof e.status === "number" ? 0 : hold)); }
+      return send(res, 200, { ok: false, model, message: e.status === 401 ? "OpenRouter rejected the key." : e.status === 402 ? "The account or key has no credit left." : String(e.message || e).slice(0, 200) });
+    } finally { inflight--; }
   }
   if (u === "/api/results" && m === "GET") {
     const q = new URL(req.url, "http://x").searchParams, after = Number(q.get("after")) || 0, same = q.get("epoch") === store.epoch;
