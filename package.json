@@ -7,9 +7,6 @@
     "start": "node server.mjs",
     "smoke": "node smoke.mjs"
   },
-  "dependencies": {
-    "@anthropic-ai/sdk": "1.20.0"
-  },
   "engines": {
     "node": ">=20"
   }

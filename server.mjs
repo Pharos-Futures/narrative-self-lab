@@ -1,40 +1,75 @@
-// Narrative Self Lab server: serves the page and proxies model calls so the Anthropic key stays on the server.
+// Narrative Self Lab server: serves the page, proxies model calls through OpenRouter so the key stays on the server,
+// and keeps the shared lab (results, saved experiments, settings) in files under DATA_DIR.
 // The whole app is behind a password (APP_PASSCODE): nothing but the login page is served until signed in.
-// Required env: ANTHROPIC_API_KEY, APP_PASSCODE.  Optional: DAILY_BUDGET_USD (default 15), MAX_CONCURRENT (default 6), PORT.
+// Required env: APP_PASSCODE.  The model key: OPENROUTER_API_KEY (the app starts without it and says so on the Settings page).
+// Optional: DATA_DIR (use a Railway Volume's mount path so data survives redeploys), DAILY_BUDGET_USD (default 15),
+// MAX_CONCURRENT (default 6), PORT, OPENROUTER_BASE_URL (for tests).
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
-import Anthropic from "@anthropic-ai/sdk";
-import { createSampler, MODELS } from "./lib/sample.mjs";
+import { createSampler, base as orBase } from "./lib/sample.mjs";
+import { Store } from "./lib/store.mjs";
 
-const core = createRequire(import.meta.url)("./public/core.js");
-const PRICES = core.S().prices; // $ per million tokens [input, output], same table the Cost tab uses
-const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC = path.join(ROOT, "public");
 
 const PORT = Number(process.env.PORT) || 3000;
 const PASSCODE = process.env.APP_PASSCODE || "";
-const BUDGET = Number(process.env.DAILY_BUDGET_USD ?? 15);
-const MAX_INFLIGHT = Number(process.env.MAX_CONCURRENT) || 6;
 
-if (!process.env.ANTHROPIC_API_KEY) { console.error("ANTHROPIC_API_KEY is not set. Refusing to start."); process.exit(1); }
+if (!process.env.OPENROUTER_API_KEY) console.warn("OPENROUTER_API_KEY is not set: the app will start, but no model calls will work until you add it.");
 if (!PASSCODE) { console.error("APP_PASSCODE is not set. Refusing to start: a public app with a shared key must be gated."); process.exit(1); }
 if (PASSCODE.length < 12 || new Set(PASSCODE).size < 6) { console.error("APP_PASSCODE is too weak: use at least 12 characters with at least 6 different ones (a long random one, e.g. `openssl rand -base64 24`). Refusing to start."); process.exit(1); }
 if (PASSCODE.length < 20) console.warn("Warning: APP_PASSCODE is under 20 characters. A random 24+ character value is recommended.");
 
-const sample = createSampler(Anthropic);
+const sample = createSampler(() => process.env.OPENROUTER_API_KEY);
+
+/* ---- the shared lab: settings, results, saved experiments ---- */
+const VOL = process.env.RAILWAY_VOLUME_MOUNT_PATH;
+const DATA_DIR = process.env.DATA_DIR || VOL || path.join(ROOT, "data");
+const PERSISTENT = process.env.DATA_PERSISTENT === "1" || !!(VOL && path.resolve(DATA_DIR).startsWith(path.resolve(VOL)));
+const DEFAULTS = {
+  models: ["anthropic/claude-sonnet-5.5", "google/gemini-4-hydrogen", "openai/gpt-6.2-sol-pro"], // the models in focus
+  summarizer: "anthropic/claude-sonnet-5.5",
+  budgetUsd: Number(process.env.DAILY_BUDGET_USD ?? 15), maxConcurrent: Number(process.env.MAX_CONCURRENT) || 6, maxTokens: 12000
+};
+const store = new Store(DATA_DIR, DEFAULTS);
+const MODEL_RE = /^[a-z0-9][\w.\-]*\/[\w.\-:~]+$/i;
+
+/* ---- the model catalogue (public list from OpenRouter, cached an hour) ---- */
+let catalog = { at: 0, retryAt: 0, models: [], byId: new Map(), error: null };
+async function loadCatalog(force) {
+  const now = Date.now();
+  if (!force && catalog.models.length && now - catalog.at < 3600e3) return catalog;
+  if (!force && now < catalog.retryAt) return catalog;
+  try {
+    const r = await fetch(orBase() + "/models", { signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    const per = x => { const v = Number(x); return v >= 0 ? v * 1e6 : null; };
+    const models = (j.data || []).filter(m => m && typeof m.id === "string" && MODEL_RE.test(m.id) && (!m.architecture || !m.architecture.output_modalities || m.architecture.output_modalities.includes("text")))
+      .map(m => ({ id: m.id, name: m.name || m.id, inPerM: per(m.pricing && m.pricing.prompt), outPerM: per(m.pricing && m.pricing.completion), ctx: m.context_length || 0 }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (!models.length) throw new Error("empty list");
+    catalog = { at: now, retryAt: 0, models, byId: new Map(models.map(m => [m.id, m])), error: null };
+  } catch (e) { catalog.error = String(e.message || e).slice(0, 120); catalog.retryAt = now + 300e3; }
+  return catalog;
+}
+
 const sha = s => crypto.createHash("sha256").update(String(s)).digest();
 const passOk = given => crypto.timingSafeEqual(sha(given || ""), sha(PASSCODE));
 
 /* ---- spend tracking (in memory; resets on restart and at 00:00 UTC) ---- */
 let day = new Date().toISOString().slice(0, 10), spent = 0, reserved = 0, inflight = 0;
 function rollDay() { const d = new Date().toISOString().slice(0, 10); if (d !== day) { day = d; spent = 0; } }
-function cost(tier, u) { const p = PRICES[tier] || PRICES.default; return ((u?.input_tokens || 0) * p[0] + (u?.output_tokens || 0) * p[1]) / 1e6; }
-const budget = () => ({ spent: Math.round((spent + reserved) * 1000) / 1000, limit: BUDGET });
-// Worst case for one call: the whole prompt (about 4 characters a token) plus max_tokens of output.
-const worstCase = (tier, promptChars, maxTokens) => cost(tier, { input_tokens: Math.ceil(promptChars / 3), output_tokens: maxTokens });
+const BUDGET = () => store.settings.budgetUsd;
+const MAX_INFLIGHT = () => store.settings.maxConcurrent;
+const rates = model => { const m = catalog.byId.get(model); return [m && m.inPerM != null ? m.inPerM : 8, m && m.outPerM != null ? m.outPerM : 40]; }; // $ per million tokens; unknown = assume expensive
+const estimate = (model, u) => { const p = rates(model); return ((u?.input_tokens || 0) * p[0] + (u?.output_tokens || 0) * p[1]) / 1e6; };
+const budget = () => ({ spent: Math.round((spent + reserved) * 1000) / 1000, limit: BUDGET() });
+// Worst case for one call: the whole prompt (about 3 characters a token) plus max_tokens of output.
+const worstCase = (model, promptChars, maxTokens) => estimate(model, { input_tokens: Math.ceil(promptChars / 3), output_tokens: maxTokens });
 
 /* ---- failed-login throttle ----
    Per client: 10 failures per 10 minutes is a hard stop. The client is the entry TRUST_PROXY_HOPS places from the right
@@ -159,37 +194,118 @@ async function handleSample(req, res) {
   if (!authed(req, res)) return;
   let body;
   try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, e.status || 400, { code: "bad_request", message: "Invalid request body." }); }
-  const { prompt, modelTier } = body;
-  const tag = typeof body.tag === "string" && /^[\w@:.|\- ]{1,80}$/.test(body.tag) ? body.tag : "-"; // which condition or probe, for the log only
-  const maxTokens = Math.min(16000, Math.max(256, Math.floor(Number(body.maxTokens) || 12000)));
+  const { prompt, model } = body;
+  const tag = typeof body.tag === "string" && /^[\w@:.|\/\- ]{1,120}$/.test(body.tag) ? body.tag : "-"; // which condition or probe, for the log only
+  const maxTokens = Math.min(32000, Math.max(256, Math.floor(Number(body.maxTokens) || store.settings.maxTokens)));
   if (typeof prompt !== "string" || !prompt || prompt.length > 120000) return send(res, 400, { code: "bad_request", message: "Prompt missing or too long." });
-  if (!MODELS[modelTier]) return send(res, 400, { code: "bad_request", message: "Unknown model tier." });
+  if (typeof model !== "string" || !MODEL_RE.test(model)) return send(res, 400, { code: "bad_request", message: "Unknown model." });
+  if (!process.env.OPENROUTER_API_KEY) return send(res, 503, { code: "no_key", message: "No OpenRouter key is set on the server. Add OPENROUTER_API_KEY in Railway, then try again." });
+  await loadCatalog();
+  if (catalog.byId.size && !catalog.byId.has(model)) return send(res, 400, { code: "bad_request", message: "OpenRouter does not list the model “" + model + "”. Choose another on the Settings page." });
   rollDay();
-  if (spent + reserved >= BUDGET) return send(res, 429, { code: "budget", message: `Today's spending cap ($${BUDGET}) has been reached. It resets at 00:00 UTC.`, budget: budget() });
-  if (inflight >= MAX_INFLIGHT) return send(res, 429, { code: "rate_limited", message: "Server busy.", budget: budget() });
+  if (spent + reserved >= BUDGET()) return send(res, 429, { code: "budget", message: `Today's spending cap ($${BUDGET()}) has been reached. Raise it on the Settings page, or wait until 00:00 UTC.`, budget: budget() });
+  if (inflight >= MAX_INFLIGHT()) return send(res, 429, { code: "rate_limited", message: "Server busy.", budget: budget() });
   inflight++;
-  const hold = worstCase(modelTier, prompt.length, maxTokens);
+  const hold = worstCase(model, prompt.length, maxTokens);
   reserved += hold; // counted against the cap while the call runs
   // The upstream call is NOT aborted if the browser disconnects: it completes and its real usage is recorded below.
   let settled = false;
   try {
-    const out = await sample(prompt, { modelTier, maxTokens });
-    reserved -= hold; spent += cost(modelTier, out.usage); settled = true;
+    const out = await sample(prompt, { model, maxTokens });
+    reserved -= hold; spent += out.cost ?? estimate(model, out.usage); settled = true;
     send(res, 200, { ...out, budget: budget() });
   } catch (e) {
     const st = e.status;
     if (!settled) {
       reserved -= hold;
-      // usage known -> bill that; an HTTP error from Anthropic was not billed; no status (network/timeout) -> unknown, so charge the worst case
-      spent += e.usage ? cost(modelTier, e.usage) : (typeof st === "number" ? 0 : hold);
+      // usage or cost known -> bill that; an HTTP error from the provider was not billed; no status (network/timeout) -> unknown, so charge the worst case
+      spent += e.cost ?? (e.usage ? estimate(model, e.usage) : (typeof st === "number" ? 0 : hold));
     }
-    if (e.code === "refused") console.warn(`refused tier=${modelTier} tag=${tag} ${e.message}`);
+    if (e.code === "refused") console.warn(`refused model=${model} tag=${tag} ${e.message}`);
     if (e.code === "refused") send(res, 422, { code: "refused", message: e.message, usage: e.usage, budget: budget() });
-    else if (st === 401 || st === 403) { console.error("Upstream key rejected:", st); send(res, 502, { code: "upstream_auth", message: "The server's Anthropic key was rejected. Tell the app owner." }); }
-    else if (st === 400 && /credit balance/i.test(e.message || "")) { console.error("Anthropic account is out of credit"); send(res, 402, { code: "billing", message: "The Anthropic account behind this app has no credit left. Add credits in the Anthropic Console (Plans & Billing), then run again." }); }
-    else if (st === 429 || st === 529) send(res, 429, { code: "rate_limited", message: "Anthropic is rate limiting or overloaded.", budget: budget() });
-    else { console.error("sample error:", st, e.message); send(res, 500, { code: "error", message: e.message || "Upstream error." }); }
+    else if (e.code === "no_key") send(res, 503, { code: "no_key", message: e.message });
+    else if (st === 402) { console.error("OpenRouter account is out of credit"); send(res, 402, { code: "billing", message: "The OpenRouter account has no credit left, or this key's credit limit is used up. Add credit or raise the key's limit on openrouter.ai, then use “Run missing / failed”." }); }
+    else if (st === 401 || st === 403) { console.error("Upstream key rejected:", st); send(res, 502, { code: "upstream_auth", message: "OpenRouter rejected the server's key. Check OPENROUTER_API_KEY in Railway." }); }
+    else if (st === 429) send(res, 429, { code: "rate_limited", message: "OpenRouter is rate limiting this model. Backing off.", budget: budget() });
+    else { console.error("sample error:", model, st, e.code || "", e.message); send(res, 500, { code: e.code || "error", message: e.message || "Upstream error." }); }
   } finally { inflight--; }
+}
+
+/* ---- settings, status, models, results, experiments ---- */
+const bigJson = async (req, max) => JSON.parse(await readBody(req, max));
+const okNum = (v, lo, hi) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
+function validSettings(b) {
+  const out = {};
+  if (b.models !== undefined) { if (!Array.isArray(b.models) || b.models.length < 1 || b.models.length > 6 || !b.models.every(x => typeof x === "string" && MODEL_RE.test(x)) || new Set(b.models).size !== b.models.length) return "Choose between 1 and 6 different models."; out.models = b.models; }
+  if (b.summarizer !== undefined) { if (typeof b.summarizer !== "string" || !MODEL_RE.test(b.summarizer)) return "Unknown summary model."; out.summarizer = b.summarizer; }
+  if (b.budgetUsd !== undefined) { if (!okNum(b.budgetUsd, 0, 1000)) return "The daily cap must be between $0 and $1000."; out.budgetUsd = b.budgetUsd; }
+  if (b.maxConcurrent !== undefined) { if (!okNum(b.maxConcurrent, 1, 20)) return "Parallel calls must be between 1 and 20."; out.maxConcurrent = Math.round(b.maxConcurrent); }
+  if (b.maxTokens !== undefined) { if (!okNum(b.maxTokens, 1000, 32000)) return "Max output tokens must be between 1000 and 32000."; out.maxTokens = Math.round(b.maxTokens); }
+  return out;
+}
+let keyInfo = { at: 0, v: null };
+async function getKeyInfo() {
+  const k = process.env.OPENROUTER_API_KEY; if (!k) return null;
+  if (Date.now() - keyInfo.at < 30000) return keyInfo.v;
+  let v = null;
+  try {
+    const r = await fetch(orBase() + "/key", { headers: { authorization: "Bearer " + k }, signal: AbortSignal.timeout(10000) });
+    if (r.status === 401) v = { valid: false };
+    else if (r.ok) { const d = (await r.json()).data || {}; v = { valid: true, label: typeof d.label === "string" ? d.label.replace(/.(?=.{4})/g, "•").slice(0, 40) : null, usage: d.usage ?? null, limit: d.limit ?? null, remaining: d.limit_remaining ?? null }; }
+  } catch { v = null; }
+  keyInfo = { at: Date.now(), v }; return v;
+}
+async function handleApi(u, req, res) {
+  const m = req.method;
+  if (u === "/api/config" && m === "GET") return send(res, 200, { server: true });
+  if (u === "/api/check" && m === "GET") { rollDay(); return send(res, 200, { ok: true, budget: budget() }); }
+  if (u === "/api/status" && m === "GET") {
+    rollDay(); await loadCatalog();
+    return send(res, 200, { keySet: !!process.env.OPENROUTER_API_KEY, key: await getKeyInfo(), persistent: PERSISTENT, volumeAttached: !!VOL, results: store.res.size, experiments: store.exps.length, budget: budget(), catalogOk: catalog.models.length > 0, catalogError: catalog.error });
+  }
+  if (u === "/api/models" && m === "GET") { await loadCatalog(); return send(res, 200, { models: catalog.models, error: catalog.error }); }
+  if (u === "/api/settings" && m === "GET") return send(res, 200, { settings: store.settings });
+  if (u === "/api/settings" && m === "PUT") {
+    let b; try { b = await bigJson(req, 20000); } catch (e) { return send(res, e.status || 400, { code: "bad_request", message: "Invalid request body." }); }
+    const v = validSettings(b || {}); if (typeof v === "string") return send(res, 400, { code: "bad_request", message: v });
+    return send(res, 200, { settings: store.setSettings(v) });
+  }
+  if (u === "/api/test" && m === "POST") {
+    if (!process.env.OPENROUTER_API_KEY) return send(res, 200, { ok: false, message: "No OpenRouter key is set on the server yet." });
+    const model = store.settings.models[0], t0 = Date.now();
+    try { const o = await sample("Reply with the single word OK.", { model, maxTokens: 300 }); rollDay(); spent += o.cost ?? estimate(model, o.usage); return send(res, 200, { ok: true, model, ms: Date.now() - t0, reply: o.text.trim().slice(0, 40), cost: o.cost ?? null }); }
+    catch (e) { return send(res, 200, { ok: false, model, message: e.status === 401 ? "OpenRouter rejected the key." : e.status === 402 ? "The account or key has no credit left." : String(e.message || e).slice(0, 200) }); }
+  }
+  if (u === "/api/results" && m === "GET") {
+    const q = new URL(req.url, "http://x").searchParams, after = Number(q.get("after")) || 0, same = q.get("epoch") === store.epoch;
+    const recs = store.list(same ? after : 0);
+    return send(res, 200, { epoch: store.epoch, reset: !!q.get("epoch") && !same, next: store.seq, records: recs.map(o => o.r) });
+  }
+  if (u === "/api/results" && m === "POST") {
+    let b; try { b = await bigJson(req, 8e6); } catch (e) { return send(res, e.status || 400, { code: "bad_request", message: "Invalid or too large request." }); }
+    const recs = b && b.records;
+    if (!Array.isArray(recs) || recs.length > 300) return send(res, 400, { code: "bad_request", message: "Send between 1 and 300 records." });
+    for (const r of recs) if (!r || typeof r.key !== "string" || r.key.length > 300 || typeof r.cond !== "string" || typeof r.tier !== "string" || !Number.isFinite(r.run) || typeof r.ok !== "boolean" || JSON.stringify(r).length > 300000) return send(res, 400, { code: "bad_request", message: "A record is malformed." });
+    if (!recs.length) return send(res, 200, { next: store.seq, epoch: store.epoch });
+    store.upsert(recs); return send(res, 200, { next: store.seq, epoch: store.epoch });
+  }
+  if (u === "/api/results/clear" && m === "POST") {
+    let b; try { b = await bigJson(req, 2000); } catch { b = null; }
+    if (!b || b.confirm !== true) return send(res, 400, { code: "bad_request", message: "Confirmation missing." });
+    store.clearResults(); return send(res, 200, { epoch: store.epoch, next: 0 });
+  }
+  if (u === "/api/experiments" && m === "GET") return send(res, 200, { experiments: store.exps });
+  if (u === "/api/experiments" && m === "POST") {
+    let b; try { b = await bigJson(req, 8e6); } catch (e) { return send(res, e.status || 400, { code: "bad_request", message: "Invalid or too large request." }); }
+    const e = b && b.experiment;
+    if (!e || typeof e.id !== "string" || e.id.length > 80 || typeof e.name !== "string") return send(res, 400, { code: "bad_request", message: "Experiment malformed." });
+    store.saveExp(e); return send(res, 200, { ok: true });
+  }
+  if (u === "/api/experiments" && m === "DELETE") {
+    const id = new URL(req.url, "http://x").searchParams.get("id") || "";
+    return send(res, 200, { ok: store.deleteExp(id) });
+  }
+  return send(res, 404, { message: "Not found" });
 }
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
@@ -218,13 +334,11 @@ const server = http.createServer(async (req, res) => {
       if (u.startsWith("/api/")) return send(res, 401, { code: "not_granted", message: "Not signed in." });
       res.writeHead(302, { location: "/login", "cache-control": "no-store" }); return res.end();
     }
-    if (u === "/api/config" && req.method === "GET") return send(res, 200, { server: true, models: MODELS });
-    if (u === "/api/check" && req.method === "GET") { rollDay(); return send(res, 200, { ok: true, budget: budget() }); }
     if (u === "/api/sample" && req.method === "POST") return await handleSample(req, res);
-    if (u.startsWith("/api/")) return send(res, 404, { message: "Not found" });
+    if (u.startsWith("/api/")) return await handleApi(u, req, res);
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { message: "Method not allowed" });
     serveStatic(req, res);
   } catch (e) { console.error(e); if (!res.headersSent) send(res, 500, { code: "error", message: "Server error." }); }
 });
 server.headersTimeout = 10000; server.requestTimeout = 30000; // cut off slow or idle senders (slowloris)
-server.listen(PORT, () => console.log(`Narrative Self Lab on :${PORT} · daily cap $${BUDGET} · max ${MAX_INFLIGHT} concurrent`));
+server.listen(PORT, () => console.log(`Narrative Self Lab on :${PORT} · data in ${DATA_DIR}${PERSISTENT ? " (persistent)" : " (NOT persistent: attach a Railway Volume)"} · daily cap $${BUDGET()} · max ${MAX_INFLIGHT()} concurrent`));
