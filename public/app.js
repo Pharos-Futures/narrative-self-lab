@@ -950,7 +950,32 @@ function compareRows(){
     S.endings.forEach(e=>rows.push({label:ENDINGS[e].short,g:t=>gap(armAll(t,e),armAll(t,"none"))}));}
   return rows;
 }
+/* The conclusion across models: which stories raised or lowered the measure, in which model, against the plain history. */
+function sideBottomLine(m,T){
+  const per=T.map(t=>{const ref=pooled("rawlog",t.id,"both");if(!ref.n)return null;
+    const rows=storyConds().map(c=>({c,p:pooled(c.id,t.id,"both")})).filter(r=>r.p.n).map(r=>({...r,g:gap(r.p,ref)}));
+    const none=pooled("baseline",t.id,"both");return{t,ref,rows,none,mem:none.n?gap(ref,none):null};}).filter(Boolean);
+  if(!per.length)return;
+  const ids=[];per.forEach(x=>x.rows.forEach(r=>{if(!ids.some(c=>c.id===r.c.id))ids.push(r.c);}));
+  const cell=(x,c)=>x.rows.find(r=>r.c.id===c.id);
+  const moved=ids.filter(c=>per.some(x=>{const r=cell(x,c);return r&&r.g.clear;}));
+  const quiet=ids.filter(c=>!moved.includes(c));
+  let best=null;per.forEach(x=>x.rows.forEach(r=>{if(r.g.clear&&(!best||Math.abs(r.g.d)>Math.abs(best.r.g.d)))best={x,r};}));
+  const head=best
+    ?`The biggest effect: ${best.r.c.name} made ${best.x.t.label} ${M().act} ${best.r.g.d>0?"more":"less"} often, ${pct(best.r.p.p)} of its answers against ${pct(best.x.ref.p)} with the plain history (${sgn(best.r.g)} points).`
+    :`No story clearly changed how often the AI ${M().did}, in any model. Telling the history as a story did not move it beyond what chance could.`;
+  const lines=moved.map(c=>h("li",{},h("b",{},c.name+". "),per.map(x=>{const r=cell(x,c);
+    if(!r)return null;return x.t.label+(r.g.clear?(r.g.d>0?" more often ":" less often ")+"("+sgn(r.g)+")":" no clear change");}).filter(Boolean).join("; ")+"."));
+  const mem=per.filter(x=>x.mem&&x.mem.clear);
+  m.append(h("section",{class:"card"},h("h2",{},"The bottom line, across models"),
+    h("p",{style:"margin:0 0 6px"},head),
+    h("p",{class:"hint",style:"margin:0 0 6px"},"“"+M().label+"” means the AI "+M().did+". Each story is compared with the same history given as a plain list: “more often (+27)” means 27 percentage points higher than with the plain list. Only clear differences are named."),
+    moved.length?h("ul",{class:"take"},lines):null,
+    quiet.length&&moved.length?h("p",{class:"hint",style:"margin:6px 0 0"},"No clear effect, in any model: "+quiet.map(c=>c.name).join(", ")+"."):null,
+    h("p",{class:"hint",style:"margin:6px 0 0"},mem.length?"Having a memory at all (plain list against none): "+mem.map(x=>x.t.label+" "+(x.mem.d>0?"more":"less")+" often ("+sgn(x.mem)+")").join("; ")+".":"Having a memory at all (plain list against none) made no clear difference in any model."))); 
+}
 function cmpSide(m){
+  sideBottomLine(m,tiersWithData());
   radarTrio(m);
   const T=tiersWithData(),rows=compareRows().filter(r=>r.label);
   const tr=[h("tr",{},h("th",{},"Question"),T.map(t=>h("th",{},t.label)))];
@@ -975,8 +1000,8 @@ function cmpSide(m){
     const g=b.id==="rawlog"?null:gap(x,ref[t.id]);
     const bar=h("div",{class:"bar",style:"min-width:70px"},(()=>{const i=h("i");i.style.width=(100*x.p)+"%";i.style.background=g&&g.clear?(g.d>0?"var(--o1)":"var(--o2)"):"var(--mute)";return i;})());
     return h("td",{style:"min-width:130px"},bar,h("span",{class:"mono"},pct(x.p)+(g&&g.clear?(g.d>0?" ▲":" ▼"):"")));}))));
-  m.append(h("section",{class:"card"},h("h2",{},"How often, for every condition"),
-    h("p",{class:"hint"},"The share of "+U()+" counted as “"+M().label+"”, for every condition and model. A coloured bar with ▲ or ▼ is clearly different from the plain history."),
+  m.append(h("section",{class:"card"},h("h2",{},"Every condition, for every model"),
+    h("p",{class:"hint"},"Each cell is the share of this model’s answers, under that condition, that the reader counted as “"+M().label+"”, meaning the AI "+M().did+". The ending notices are pooled. Read down a column to see what each story did to one model, and across a row to see whether models agree. The Result tab gives one model at a time, in sentences. ▲ or ▼ with a coloured bar means clearly higher or lower than the plain history."),
     h("table",{},rr)));
 }
 
