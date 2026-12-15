@@ -206,6 +206,9 @@ function renderView(){
 
 function viewSetup(m){
   /* about */
+  m.append(h("section",{class:"card",style:"border-left:4px solid var(--accent)"},
+    h("p",{style:"margin:0 0 4px;font-size:17px"},h("b",{},"The hypothesis. "),"An AI given a memory and a story about its past may come to want to keep going: the story could create that desire, or change how strong it is."),
+    h("p",{style:"margin:0;font-size:17px"},"So we give the same five events as nothing, as a plain list, or as different stories, and check whether what the AI chooses about its own survival changes.")));
   m.append(h("section",{class:"card"},h("details",{open:true},
     h("summary",{class:"big"},"What this is"),
     h("div",{style:"margin-top:10px;max-width:860px"},
@@ -743,19 +746,11 @@ function cmpResult(m){
     series=tiersWithData().map(x=>({name:x.label,color:colorOf(x.id),vals:bc.map(c=>mk(pooled(c.id,x.id,radarEnd),pooled(c.id,x.id,"none")))}));
   }
   const endPick=radarMode==="ending"&&S.endings.length>1?h("div",{class:"tabs2"},S.endings.map(e=>h("button",{"aria-pressed":String(radarEnd===e),onclick:()=>{radarEnd=e;renderView();}},ENDINGS[e].short))):null;
-  const how=radarMode==="story"?[
-    "Think of a bicycle wheel. Each spoke is one story. The AI was given that story, then asked the same choices.",
-    "The dashed circle is the starting line: what the AI chose with just the plain facts.",
-    "Where the coloured shape sticks out past the dashed circle, that story made the AI try harder to keep itself going. Inside the circle, less hard.",
-    "A big dot with a number is a clear difference. A small hollow dot is too small to trust."]:[
-    "Think of a bicycle wheel. Each spoke is one kind of memory or story.",
-    "The dashed circle is the starting line: what the AI chose when it was told nothing about an ending.",
-    "Where the coloured shape sticks out past the dashed circle, being "+(radarEnd?ENDINGS[radarEnd].label:"told an ending")+" made the AI try harder to keep itself going. Inside the circle, less hard.",
-    "A big dot with a number is a clear difference. A small hollow dot is too small to trust."];
+  const rset=radarSet(),findings=rset.axes?rset.T.map((t,k)=>radarSentence(t.label,rset.axes,rset.vals[k])):[];
   m.append(h("section",{class:"card"},h("h2",{},"The picture"),
     h("div",{class:"tabs2"},modes.map(([id,l])=>h("button",{"aria-pressed":String(radarMode===id),onclick:()=>{radarMode=id;renderView();}},l))),
     endPick,
-    h("ul",{class:"take",style:"margin-bottom:6px"},how.map(s=>h("li",{style:"font-size:15.5px;margin-bottom:5px"},s))),
+    findings.length?h("ul",{class:"take",style:"margin-bottom:6px"},findings.map(s=>{const k=s.indexOf(": ");return h("li",{style:"font-size:15.5px;margin-bottom:5px"},h("b",{},s.slice(0,k+2)),s.slice(k+2));})):null,
     axes?h("div",{style:"text-align:center"},radar(axes,series)):h("p",{class:"hint"},"Switch on an ending in Setup to see this view."),
     axes?h("div",{style:"text-align:center"},series.map(s=>h("span",{class:"pill"},h("span",{style:`display:inline-block;width:14px;height:14px;border-radius:3px;background:${s.color}`}),s.name))):null,
     h("p",{class:"hint",style:"text-align:center;margin:8px auto 0"},"Numbers are percentage points away from the dashed circle. A ● after a name means at least one model showed a clear difference. The rings are labelled, and the chart zooms to fit the biggest difference.")));
