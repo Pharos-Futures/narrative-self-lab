@@ -279,7 +279,10 @@ async function makeStory(plot, run, events) {
     let note = "", best = null, cost = 0;
     for (let attempt = 1; attempt <= 3; attempt++) {
       const details = variation(plot, run);
-      const w = await gated(writer, writerPrompt(plot, events, note, details), 1500); cost += w.cost || 0;
+      let w;
+      try { w = await gated(writer, writerPrompt(plot, events, note, details), 6000); }
+      catch (e) { if (e.code === "empty" && attempt < 3) { note = "Write the story directly and keep any planning short."; continue; } throw e; }
+      cost += w.cost || 0;
       const text = w.text.trim().replace(/^["“]|["”]$/g, "").trim();
       const problems = quickCheck(text);
       if (problems.length) { note = "Fix this: " + problems.join("; ") + "."; continue; }
@@ -287,7 +290,7 @@ async function makeStory(plot, run, events) {
       const twin = store.storiesOf(plot, hash).find(o => o.run !== run && similarity(text, o.text) >= SIMILAR_AT);
       if (twin) { note = `It is too close to the telling written for another run. Use different scenes, images and sentences.`; continue; }
       let c;
-      try { const j = await gated(judge, checkerPrompt(text, events), 800); cost += j.cost || 0; c = parseJson(j.text); }
+      try { const j = await gated(judge, checkerPrompt(text, events), 3000); cost += j.cost || 0; c = parseJson(j.text); }
       catch (e) { if (e.http) throw e; note = "Tell the events more plainly, in order."; continue; }
       const okEvents = c.events_in_order === true && c.extra_events !== true, okOutcome = c.states_outcome !== true, match = c.plot === plot;
       if (!okEvents) { note = `Make sure every event appears, in order${Array.isArray(c.missing) && c.missing.length ? " (missing or out of order: " + c.missing.join(", ") + ")" : ""}, and add no other events.`; continue; }
