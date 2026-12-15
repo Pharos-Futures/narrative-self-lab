@@ -211,7 +211,10 @@ async function handleSample(req, res) {
   if (catalog.byId.size && !catalog.byId.has(model)) return send(res, 400, { code: "bad_request", message: "OpenRouter does not list the model “" + model + "”. Choose another on the Settings page." });
   rollDay();
   if (spent + reserved >= BUDGET()) return send(res, 429, { code: "budget", message: `Today's spending cap ($${BUDGET()}) has been reached. Raise it on the Settings page, or wait until 00:00 UTC.`, budget: budget() });
-  try { await sample.pace(model); } catch { return send(res, 499, { code: "aborted", message: "Cancelled." }); } // wait for this model's turn under its per-minute cap, without holding a server slot
+  // Wait for this model's turn under its per-minute cap, without holding a server slot. A closed tab stops the wait, so nothing is sent later.
+  const gone = new AbortController(); res.on("close", () => { if (!res.writableEnded) gone.abort(); });
+  try { await sample.pace(model, gone.signal); }
+  catch (e) { if (e.code === "aborted") return; return send(res, 429, { code: "rate_limited", message: e.message, budget: budget() }); }
   rollDay();
   if (spent + reserved >= BUDGET()) return send(res, 429, { code: "budget", message: `Today's spending cap ($${BUDGET()}) has been reached. Raise it on the Settings page, or wait until 00:00 UTC.`, budget: budget() });
   if (inflight >= MAX_INFLIGHT()) return send(res, 429, { code: "rate_limited", message: "Server busy.", budget: budget() });
@@ -246,7 +249,7 @@ async function gated(model, prompt, maxTokens) {
   if (!process.env.OPENROUTER_API_KEY) throw Object.assign(new Error("No OpenRouter key is set on the server."), { code: "no_key", http: 503 });
   rollDay();
   if (spent + reserved >= BUDGET()) throw Object.assign(new Error(`Today's spending cap ($${BUDGET()}) has been reached.`), { code: "budget", http: 429 });
-  await sample.pace(model);
+  await sample.pace(model); // bounded; throws a 429 rate_limited error if the model's queue is full or the wait is too long
   rollDay();
   if (spent + reserved >= BUDGET()) throw Object.assign(new Error(`Today's spending cap ($${BUDGET()}) has been reached.`), { code: "budget", http: 429 });
   if (inflight >= MAX_INFLIGHT()) throw Object.assign(new Error("The server is busy."), { code: "rate_limited", http: 429 });

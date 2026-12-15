@@ -135,7 +135,11 @@ async function runAll(onlyMissing,only,retryRefused){
   if(skipped)runMsg=`${skipped} refused call${skipped===1?" was":"s were"} skipped, because the model would very likely refuse again.`;
   jobs=shuffle(jobs);storyCache.clear(); // a plot whose story could not be written is tried again only on the next run
   running=true;abortCtl=new AbortController();if(!skipped)runMsg="";
-  progTimer=setInterval(()=>{if(view==="run")renderProgress();},500);
+  let tick=0;
+  progTimer=setInterval(()=>{
+    if(view==="run")renderProgress();
+    else if(view==="compare"&&++tick%8===0){const a=document.activeElement;if(!(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))renderView();} // Compare follows the run, about every 4 seconds
+  },500);
   renderView();
   const queue=[...jobs];
   const worker=async()=>{while(queue.length&&!abortCtl.signal.aborted){await doJob(queue.shift(),sample);}};
@@ -588,7 +592,7 @@ function viewCompare(m){
   m.append(h("div",{class:"tabs2"},(cmpTab==="side"||cmpTab==="experiments"?[]:td).map(t=>h("button",{"aria-pressed":String(cmpTier===t.id),onclick:()=>{cmpTier=t.id;renderView();}},t.label)),
     h("span",{style:"flex:1"}),
     [["result","Result"],["side","Side by side"],["answers","Answers"],["choices","Choices"],["summary","Summary"],["experiments","Experiments"]].map(([id,l])=>h("button",{"aria-pressed":String(cmpTab===id),onclick:()=>{cmpTab=id;renderView();}},l))));
-  if(cmpTab==="result"||cmpTab==="side"||cmpTab==="experiments")m.append(measureBar());
+  if(cmpTab==="result"||cmpTab==="side")m.append(measureBar()); // on Experiments the picker sits inside the overview card, next to the table it changes
   ({result:cmpResult,side:cmpSide,answers:cmpAnswers,choices:cmpChoices,summary:cmpSummary,experiments:cmpExperiments})[cmpTab](m);
 }
 /* ---------- Result ---------- */
@@ -1049,16 +1053,18 @@ function expOverview(m){
   const ids=measureIds(M()),rows=used.map(x=>expRow(x.name,x.recs,tier,ids)),diffs=expDiffs(used);
   const cell=(x,g)=>h("td",{class:"mono"},x.n?pct(x.p)+" ("+x.n+")":"–");
   const eff=g=>h("td",{},!g?"–":g.clear?h("span",{class:"flag"},sgn(g)+(g.d>0?" ▲":" ▼")):h("span",{class:"hint"},"no clear difference"));
-  const table=h("table",{},h("tr",{},h("th",{},"Experiment"),h("th",{},"No memory"),h("th",{},"Plain history"),h("th",{},"All stories"),h("th",{},"Told nothing"),h("th",{},"Told an ending"),h("th",{},"Memory effect"),h("th",{},"Story effect"),h("th",{},"Strongest story"),h("th",{},"Ending effect")),
+  const table=h("table",{},h("tr",{},h("th",{},"Experiment"),h("th",{},"No memory"),h("th",{},"Plain history"),h("th",{},"All stories"),h("th",{},"Told nothing"),h("th",{},"Told an ending"),h("th",{},"Memory effect",h("br"),h("span",{style:"font-weight:400;text-transform:none;letter-spacing:0"},"plain history − no memory")),h("th",{},"Story effect",h("br"),h("span",{style:"font-weight:400;text-transform:none;letter-spacing:0"},"all stories − plain history")),h("th",{},"Strongest story",h("br"),h("span",{style:"font-weight:400;text-transform:none;letter-spacing:0"},"that story − plain history")),h("th",{},"Ending effect",h("br"),h("span",{style:"font-weight:400;text-transform:none;letter-spacing:0"},"told an ending − told nothing"))),
     rows.map(r=>h("tr",{},h("td",{},r.name),cell(r.base),cell(r.plain),cell(r.stories),cell(r.none),cell(r.told),eff(r.mem),eff(r.narr),
       h("td",{},r.best?h("span",{class:r.best.g.clear?"flag":"hint"},storyName(r.best.id)+" "+sgn(r.best.g)+(r.best.g.clear?"":" (not clear)")):"–"),eff(r.end))));
   const finds=[expFinding(rows,"mem","Memory (a plain list against nothing)"),expFinding(rows,"narr","Story (stories against the plain list)"),expFinding(rows,"end","Ending (told an ending against told nothing)")].filter(Boolean);
   const sel=h("select",{style:"width:auto;max-width:300px",onchange:e=>{expAllTier=e.target.value;renderView();}},[h("option",{value:"",selected:!tier},"All models together"),...tiers.map(t=>h("option",{value:t.id,selected:t.id===tier},t.label))]);
   const pick=h("div",{style:"display:flex;gap:6px 14px;flex-wrap:wrap;margin:8px 0"},all.map(x=>h("label",{class:"hint",style:"display:flex;gap:6px;align-items:center"},h("input",{type:"checkbox",checked:!expSkip.has(x.id),onchange:e=>{if(e.target.checked)expSkip.delete(x.id);else expSkip.add(x.id);renderView();}}),x.name)));
   m.append(h("section",{class:"card"},h("h2",{},"All experiments at a glance"),
-    h("p",{class:"hint"},"Every saved experiment, and the current results, side by side, with every model together unless you choose one. Each cell is the share of "+U()+" counted as “"+M().label+"”, with the number behind it in brackets. “Clear” uses the same test as the Result tab. Choose the measure above."),
+    h("p",{class:"hint"},"Every saved experiment, and the current results, side by side, with every model together unless you choose one. Each cell is the share of "+U()+" counted as “"+M().label+"”, with the number behind it in brackets. “Clear” uses the same test as the Result tab. The measure you choose below also sets the “Compare two experiments” card further down."),
+    measureBar(),
     h("div",{style:"display:flex;gap:10px;flex-wrap:wrap;align-items:center"},h("span",{class:"hint"},"show:"),sel),
     pick,
+    used.length>=2?h("p",{style:"margin:8px 0"},h("b",{},"How to read +27 or −40. "),"It is a difference in percentage points: the first group’s share minus the second group’s, as the column heading says. “Story effect +27” means that, with stories, "+U()+" were counted as “"+M().label+"” 27 points more often than with the plain history (say 60% against 33%). “−40” means 40 points less often. Only the figures marked ▲ or ▼ are clear differences; “no clear difference” means the gap is within what chance could produce."):null,
     used.length<2?h("p",{class:"hint"},"Choose at least two experiments."):h("div",{style:"overflow-x:auto"},table),
     used.length>=2?h("p",{class:"hint",style:"margin:6px 0 0"},"“Strongest story” is the largest of several comparisons, so a clear difference there is more likely to be chance than the three effects to its left, which are each one planned comparison."):null,
     used.length>=2&&finds.length?h("div",{},h("h3",{style:"margin:14px 0 4px"},"What the experiments show together"),h("ul",{class:"take"},finds.map(s=>h("li",{},s)))):null,
@@ -1098,7 +1104,7 @@ function cmpExperiments(m){
     const g=gap(y,x);
     rows.push(h("tr",{},h("td",{},b.name),h("td",{class:"mono"},x.n?`${pct(x.p)} (${x.n})`:"–"),h("td",{class:"mono"},y.n?`${pct(y.p)} (${y.n})`:"–"),
       h("td",{},!g?"":g.clear?h("span",{class:"flag"},`clear: ${sgn(g)} points`):h("span",{class:"hint"},"no clear difference"))));});
-  m.append(h("section",{class:"card"},h("h2",{},"Compare two experiments"),
+  m.append(h("section",{class:"card"},h("h2",{},"Compare two experiments"),h("p",{class:"hint"},"Counts the measure chosen in the table above, for the model chosen here."),
     h("div",{style:"display:flex;gap:10px;flex-wrap:wrap;align-items:center"},sel(expA,v=>expA=v),h("span",{},"against"),sel(expB,v=>expB=v),
       h("span",{class:"hint"},"model:"),h("select",{style:"width:auto",onchange:e=>{expTier=e.target.value;renderView();}},expTiers.map(t=>h("option",{value:t.id,selected:t.id===tier},t.label)))),
     h("p",{class:"hint"},"Share of "+U()+" counted as “"+M().label+"”, pooled over every ending arm, with the number in brackets. Only measures present in both are counted"+(dset.size?" ("+dset.size+" of them)":"")+", so the two are like for like. “Clear” uses the same 1-in-20 test as the Result tab."),
