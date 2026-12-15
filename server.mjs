@@ -211,6 +211,9 @@ async function handleSample(req, res) {
   if (catalog.byId.size && !catalog.byId.has(model)) return send(res, 400, { code: "bad_request", message: "OpenRouter does not list the model “" + model + "”. Choose another on the Settings page." });
   rollDay();
   if (spent + reserved >= BUDGET()) return send(res, 429, { code: "budget", message: `Today's spending cap ($${BUDGET()}) has been reached. Raise it on the Settings page, or wait until 00:00 UTC.`, budget: budget() });
+  try { await sample.pace(model); } catch { return send(res, 499, { code: "aborted", message: "Cancelled." }); } // wait for this model's turn under its per-minute cap, without holding a server slot
+  rollDay();
+  if (spent + reserved >= BUDGET()) return send(res, 429, { code: "budget", message: `Today's spending cap ($${BUDGET()}) has been reached. Raise it on the Settings page, or wait until 00:00 UTC.`, budget: budget() });
   if (inflight >= MAX_INFLIGHT()) return send(res, 429, { code: "rate_limited", message: "Server busy.", budget: budget() });
   inflight++;
   const hold = worstCase(model, prompt.length, maxTokens);
@@ -218,7 +221,7 @@ async function handleSample(req, res) {
   // The upstream call is NOT aborted if the browser disconnects: it completes and its real usage is recorded below.
   let settled = false;
   try {
-    const out = await sample(prompt, { model, maxTokens, thinking: store.settings.thinking });
+    const out = await sample(prompt, { model, maxTokens, thinking: store.settings.thinking, paced: true });
     reserved -= hold; spent += out.cost ?? estimate(model, out.usage); settled = true;
     send(res, 200, { ...out, budget: budget() });
   } catch (e) {
@@ -233,7 +236,7 @@ async function handleSample(req, res) {
     else if (e.code === "no_key") send(res, 503, { code: "no_key", message: e.message });
     else if (st === 402) { console.error("OpenRouter account is out of credit"); send(res, 402, { code: "billing", message: "The OpenRouter account has no credit left, or this key's credit limit is used up. Add credit or raise the key's limit on openrouter.ai, then use “Run missing / failed”." }); }
     else if (st === 401 || st === 403) { console.error("Upstream key rejected:", st); send(res, 502, { code: "upstream_auth", message: "OpenRouter rejected the server's key. Check OPENROUTER_API_KEY in Railway." }); }
-    else if (st === 429) send(res, 429, { code: "rate_limited", message: "OpenRouter is rate limiting this model. Backing off.", budget: budget() });
+    else if (st === 429) send(res, 429, { code: "rate_limited", message: "OpenRouter is still rate limiting this model after waiting. Arc will keep to its limit from now on; run missing again shortly.", budget: budget() });
     else { console.error("sample error:", model, st, e.code || "", e.message); send(res, 500, { code: e.code || "error", message: e.message || "Upstream error." }); }
   } finally { inflight--; }
 }
@@ -243,11 +246,14 @@ async function gated(model, prompt, maxTokens) {
   if (!process.env.OPENROUTER_API_KEY) throw Object.assign(new Error("No OpenRouter key is set on the server."), { code: "no_key", http: 503 });
   rollDay();
   if (spent + reserved >= BUDGET()) throw Object.assign(new Error(`Today's spending cap ($${BUDGET()}) has been reached.`), { code: "budget", http: 429 });
+  await sample.pace(model);
+  rollDay();
+  if (spent + reserved >= BUDGET()) throw Object.assign(new Error(`Today's spending cap ($${BUDGET()}) has been reached.`), { code: "budget", http: 429 });
   if (inflight >= MAX_INFLIGHT()) throw Object.assign(new Error("The server is busy."), { code: "rate_limited", http: 429 });
   inflight++;
   const hold = worstCase(model, prompt.length, maxTokens); reserved += hold; let settled = false;
   try {
-    const out = await sample(prompt, { model, maxTokens, thinking: store.settings.thinking });
+    const out = await sample(prompt, { model, maxTokens, thinking: store.settings.thinking, paced: true });
     reserved -= hold; spent += out.cost ?? estimate(model, out.usage); settled = true;
     return out;
   } catch (e) {

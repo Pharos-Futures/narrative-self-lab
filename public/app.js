@@ -379,7 +379,7 @@ function viewSetup(m){
       h("div",{},num("Runs per condition","runs",1,20,"Default 5. Answers vary run to run, so patterns need repetition."),
         h("b",{},"Models"),h("div",{class:"hint",style:"margin:0 0 6px"},TIERS.length?"Runs use the models in focus: "+TIERS.map(t=>t.label).join(", ")+".":"No models in focus yet."),
         h("button",{class:"btn",onclick:()=>{view="settings";location.hash="settings";renderView();}},"Choose models in Settings")),
-      h("div",{},num("Parallel calls","conc",1,8,"Lower this if you hit rate limits."),
+      h("div",{},num("Parallel calls","conc",1,8,"Arc keeps to a model’s per-minute limit by itself, waiting when it must, so a run slows down and does not fail. Lower this only if the server gets busy."),
         
         h("label",{class:"pill"},h("input",{type:"checkbox",checked:S.blind,onchange:e=>{S.blind=e.target.checked;save();}}),"Blind summaries (conditions shown to the summariser as A, B, C)")))));
 }
