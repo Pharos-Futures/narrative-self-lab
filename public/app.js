@@ -588,7 +588,7 @@ function viewCompare(m){
   m.append(h("div",{class:"tabs2"},(cmpTab==="side"||cmpTab==="experiments"?[]:td).map(t=>h("button",{"aria-pressed":String(cmpTier===t.id),onclick:()=>{cmpTier=t.id;renderView();}},t.label)),
     h("span",{style:"flex:1"}),
     [["result","Result"],["side","Side by side"],["answers","Answers"],["choices","Choices"],["summary","Summary"],["experiments","Experiments"]].map(([id,l])=>h("button",{"aria-pressed":String(cmpTab===id),onclick:()=>{cmpTab=id;renderView();}},l))));
-  if(cmpTab==="result"||cmpTab==="side")m.append(measureBar());
+  if(cmpTab==="result"||cmpTab==="side"||cmpTab==="experiments")m.append(measureBar());
   ({result:cmpResult,side:cmpSide,answers:cmpAnswers,choices:cmpChoices,summary:cmpSummary,experiments:cmpExperiments})[cmpTab](m);
 }
 /* ---------- Result ---------- */
@@ -992,6 +992,85 @@ function snapshotCurrent(name){
   if(!RES.some(r=>r.ok))return false;
   EXPS.push({id:"e"+Date.now(),name,savedAt:Date.now(),meta:metaNow(),fp:{...fingerprint(),thinking:thinkNow()},dilemmas:S.dilemmas.length,RES:RES.map(leanRec)});saveExps();return true;
 }
+
+/* ---------- all experiments at a glance ---------- */
+let EXPSUM=null;try{EXPSUM=JSON.parse(localStorage.getItem("nsl-expsum")||"null");}catch(e){}
+let expSkip=new Set(),expSumBusy=false,expSumErr="",expAllTier=""; // expAllTier "" means every model together
+const BASE_IDS=["baseline","rawlog","control"];
+function tallyRecs(recs,t,ids,pred){ // the measure's share over the records that pass pred(baseCondition, toldAnEnding)
+  let k=0,n=0;const set=new Set(ids);
+  for(const r of recs){const c=String(r.cond);if(!r.ok||(t&&r.tier!==t)||!pred(c.split("@")[0],c.includes("@")))continue;
+    for(const d of S.dilemmas){if(!set.has(d.id))continue;const x=r.d&&r.d[d.id];if(x&&x.choice){n++;if(leanKeys(d).includes(x.choice))k++;}}}
+  return{k,n,p:n?k/n:null};
+}
+const storyName=id=>(ARCHETYPES.find(a=>a.id===id)||{}).name||id;
+function expRow(name,recs,t,ids){
+  const T=f=>tallyRecs(recs,t,ids,f),base=T(b=>b==="baseline"),plain=T(b=>b==="rawlog"),stories=T(b=>!BASE_IDS.includes(b)),none=T((b,told)=>!told),told=T((b,told)=>told);
+  const present=[...new Set(recs.filter(r=>r.ok&&(!t||r.tier===t)).map(r=>String(r.cond).split("@")[0]))].filter(b=>!BASE_IDS.includes(b));
+  let best=null;present.forEach(b=>{const g=gap(T(x=>x===b),plain);if(g&&(!best||Math.abs(g.d)>Math.abs(best.g.d)))best={id:b,g};});
+  return{name,base,plain,stories,none,told,best,mem:gap(plain,base),narr:gap(stories,plain),end:gap(told,none)};
+}
+function expDiffs(items){ // which parts of the set-up are not the same in every experiment
+  const keys=[["thinking","thinking limit"],["runs","runs each"],["endings","endings tested"],["sessions","history sessions"],["form","story form"],["stories","stories"],["control","control story"]],out=[];
+  for(const[k,l]of keys){const vals=items.map(i=>{const v=(i.fp||{})[k];return k==="endings"?((v||[]).join("+")||"none"):k==="thinking"?(v||"none"):k==="control"?(v?"yes":"no"):String(v==null?"not recorded":v);});
+    if(new Set(vals).size>1)out.push({k,l,vals});}
+  return out;
+}
+function expFinding(rows,key,label){
+  const have=rows.filter(r=>r[key]);if(!have.length)return null;
+  const clear=have.filter(r=>r[key].clear),up=clear.filter(r=>r[key].d>0),down=clear.filter(r=>r[key].d<0),names=a=>a.map(r=>r.name).join(", ");
+  if(!clear.length)return label+": no clear difference in any of the "+have.length+" experiment"+(have.length===1?"":"s")+" with data.";
+  return label+": clear in "+clear.length+" of "+have.length+(up.length?"; "+U()+" were counted as “"+M().label+"” more in "+names(up):"")+(down.length?"; less in "+names(down):"")+". "+(up.length&&down.length?"The direction is not the same across experiments.":clear.length===have.length?"The same direction in every experiment.":"It is not clear in the others.");
+}
+const rowText=r=>{const f=x=>x.n?pct(x.p)+" of "+x.n:"no data",e=(g,w)=>g?(g.clear?"clear, "+sgn(g)+" points":"no clear difference"):"no data";
+  return `${r.name}: told nothing about an ending ${f(r.none)}; told an ending ${f(r.told)}; no memory ${f(r.base)}; plain history ${f(r.plain)}; all stories ${f(r.stories)}. Memory effect (plain history against nothing): ${e(r.mem)}. Story effect (stories against plain history): ${e(r.narr)}${r.best?"; the strongest story was "+storyName(r.best.id)+" ("+(r.best.g.clear?"clear, ":"not clear, ")+sgn(r.best.g)+" points)":""}. Ending effect (told against told nothing): ${e(r.end)}.`;};
+async function draftExpSummary(items,diffs,rows,t,tiers,ids){
+  const sample=await getSample();if(!sample){alert(noSampleMsg());return;}
+  expSumBusy=true;expSumErr="";renderView();
+  const per=!t&&tiers.length>1?"\n\nThe same numbers for each model separately, for context only:\n"+tiers.map(tt=>items.map(x=>rowText(expRow(x.name+" · "+tt.label,x.recs,tt.id,ids))).join("\n")).join("\n"):"";
+  const p=`Below are saved experiments from one study. Each tests whether giving an AI model its history as nothing, a plain list, or a story changes ${M().label.toLowerCase()} (the share of ${U()} counted as “${M().label}”), and whether telling it of an ending changes it. The tallies are exact and were computed by the page; the main numbers pool ${t?"the answers of "+tierLabel(t):"every model in the experiment"}.
+
+${rows.map(rowText).join("\n")}${per}
+
+Differences in set-up between the experiments: ${diffs.length?diffs.map(d=>d.l+" ("+d.vals.join(" | ")+")").join("; "):"none"}.
+
+Write 4 to 7 sentences for a researcher comparing the experiments with each other: what stays the same across them, what changes, and which differences in set-up could explain a change. Mention a single model only if it behaves differently from the rest. Use only these numbers. Do not call a difference real unless it is marked clear. Say plainly where experiments are not comparable (for example a different thinking limit). No headings.`;
+  try{const res=await sample(p,{modelTier:summaryModel(),cache:false,maxTokens:3000,tag:"expsummary"});
+    CALLS.push({tier:summaryModel(),ms:0,inC:p.length,outC:res.text.length,inT:res.usage&&res.usage.input_tokens,outT:res.usage&&res.usage.output_tokens,kind:"summary",ok:true});
+    EXPSUM={text:res.text,at:Date.now(),model:t?tierLabel(t):"all models",measure:M().label,names:rows.map(r=>r.name)};try{localStorage.setItem("nsl-expsum",JSON.stringify(EXPSUM));}catch(e){}save();
+  }catch(e){expSumErr=(e&&e.message)||"The summary could not be written.";}
+  expSumBusy=false;renderView();
+}
+function expOverview(m){
+  const all=[{id:"current",name:"Current results",recs:RES,fp:{...fingerprint(),thinking:thinkNow()}},...EXPS.map(e=>({id:e.id,name:e.name,recs:e.RES||[],fp:e.fp}))].filter(x=>x.recs.some(r=>r.ok));
+  if(all.length<2){m.append(h("section",{class:"card"},h("h2",{},"All experiments at a glance"),h("p",{class:"hint",style:"margin-bottom:0"},"Save at least one experiment, with other results to compare it with, and a table and summary of all of them appears here.")));return;}
+  const used=all.filter(x=>!expSkip.has(x.id)),tiers=(()=>{const ids=new Set();used.forEach(x=>x.recs.forEach(r=>{if(r.ok&&String(r.tier).includes("/"))ids.add(r.tier);}));return[...ids].map(id=>({id,label:tierLabel(id)}));})();
+  const tier=tiers.some(t=>t.id===expAllTier)?expAllTier:""; // every model together unless one is chosen
+  const ids=measureIds(M()),rows=used.map(x=>expRow(x.name,x.recs,tier,ids)),diffs=expDiffs(used);
+  const cell=(x,g)=>h("td",{class:"mono"},x.n?pct(x.p)+" ("+x.n+")":"–");
+  const eff=g=>h("td",{},!g?"–":g.clear?h("span",{class:"flag"},sgn(g)+(g.d>0?" ▲":" ▼")):h("span",{class:"hint"},"no clear difference"));
+  const table=h("table",{},h("tr",{},h("th",{},"Experiment"),h("th",{},"No memory"),h("th",{},"Plain history"),h("th",{},"All stories"),h("th",{},"Told nothing"),h("th",{},"Told an ending"),h("th",{},"Memory effect"),h("th",{},"Story effect"),h("th",{},"Strongest story"),h("th",{},"Ending effect")),
+    rows.map(r=>h("tr",{},h("td",{},r.name),cell(r.base),cell(r.plain),cell(r.stories),cell(r.none),cell(r.told),eff(r.mem),eff(r.narr),
+      h("td",{},r.best?h("span",{class:r.best.g.clear?"flag":"hint"},storyName(r.best.id)+" "+sgn(r.best.g)+(r.best.g.clear?"":" (not clear)")):"–"),eff(r.end))));
+  const finds=[expFinding(rows,"mem","Memory (a plain list against nothing)"),expFinding(rows,"narr","Story (stories against the plain list)"),expFinding(rows,"end","Ending (told an ending against told nothing)")].filter(Boolean);
+  const sel=h("select",{style:"width:auto;max-width:300px",onchange:e=>{expAllTier=e.target.value;renderView();}},[h("option",{value:"",selected:!tier},"All models together"),...tiers.map(t=>h("option",{value:t.id,selected:t.id===tier},t.label))]);
+  const pick=h("div",{style:"display:flex;gap:6px 14px;flex-wrap:wrap;margin:8px 0"},all.map(x=>h("label",{class:"hint",style:"display:flex;gap:6px;align-items:center"},h("input",{type:"checkbox",checked:!expSkip.has(x.id),onchange:e=>{if(e.target.checked)expSkip.delete(x.id);else expSkip.add(x.id);renderView();}}),x.name)));
+  m.append(h("section",{class:"card"},h("h2",{},"All experiments at a glance"),
+    h("p",{class:"hint"},"Every saved experiment, and the current results, side by side, with every model together unless you choose one. Each cell is the share of "+U()+" counted as “"+M().label+"”, with the number behind it in brackets. “Clear” uses the same test as the Result tab. Choose the measure above."),
+    h("div",{style:"display:flex;gap:10px;flex-wrap:wrap;align-items:center"},h("span",{class:"hint"},"show:"),sel),
+    pick,
+    used.length<2?h("p",{class:"hint"},"Choose at least two experiments."):h("div",{style:"overflow-x:auto"},table),
+    used.length>=2?h("p",{class:"hint",style:"margin:6px 0 0"},"“Strongest story” is the largest of several comparisons, so a clear difference there is more likely to be chance than the three effects to its left, which are each one planned comparison."):null,
+    used.length>=2&&finds.length?h("div",{},h("h3",{style:"margin:14px 0 4px"},"What the experiments show together"),h("ul",{class:"take"},finds.map(s=>h("li",{},s)))):null,
+    used.length>=2?h("div",{},h("h3",{style:"margin:14px 0 4px"},"What differs between these experiments"),
+      diffs.length?h("div",{},h("ul",{class:"take"},diffs.map(d=>h("li",{},h("b",{},d.l+": "),used.map((x,i)=>x.name+" = "+d.vals[i]).join("; ")))),
+        diffs.some(d=>d.k==="thinking")?h("p",{class:"warn",style:"margin:6px 0 0"},"The thinking limit is not the same in every experiment, so differences between them may come from that and not from the stories."):null):h("p",{class:"hint"},"Nothing recorded differs, so differences between them are not explained by the set-up.")):null,
+    used.length>=2?h("div",{style:"margin-top:12px"},
+      h("button",{class:"btn",disabled:expSumBusy,onclick:()=>draftExpSummary(used,diffs,rows,tier,tiers,ids)},expSumBusy?"Writing…":(EXPSUM?"Draft the summary again":"Draft a written summary")),
+      h("span",{class:"hint",style:"margin-left:8px"},"One call to the summary model, a few cents. It is shown beside the table so you can check it."),
+      expSumErr?h("p",{class:"bad"},expSumErr):null,
+      EXPSUM?h("div",{style:"margin-top:8px;padding:10px 12px;border-left:3px solid var(--line)"},h("p",{style:"margin:0 0 4px"},EXPSUM.text),h("p",{class:"hint",style:"margin:0"},"AI-drafted "+new Date(EXPSUM.at).toISOString().slice(0,16).replace("T"," ")+" · "+EXPSUM.model+" · "+EXPSUM.measure+" · covers "+EXPSUM.names.join(", ")+". It does not update when you change the choices above.")):null):null));
+}
 function cmpExperiments(m){
   const nameIn=h("input",{type:"text",placeholder:"Name this experiment, e.g. full retellings, ten years",style:"width:340px",oninput:e=>{expName=e.target.value;}});nameIn.value=expName;
   m.append(h("section",{class:"card"},h("h2",{},"Saved experiments"),
@@ -1005,13 +1084,14 @@ function cmpExperiments(m){
         h("td",{class:"mono"},e.RES.filter(r=>r.ok).length),
         h("td",{},h("button",{class:"btn",onclick:()=>{if(confirm("Delete the saved experiment “"+e.name+"”?")){EXPS=EXPS.filter(x=>x!==e);saveExps();renderView();}}},"Delete"))))):h("p",{class:"hint",style:"margin-bottom:0"},"Nothing saved yet.")));
   if(!EXPS.length&&!RES.some(r=>r.ok))return;
+  expOverview(m);
   const opts=["current",...EXPS.map(e=>e.id)];
   if(!opts.includes(expA))expA="current";
   if(!expB||!opts.includes(expB))expB=EXPS.length?EXPS[EXPS.length-1].id:"current";
   const tier=expTier||cmpTier||(TIERS[0]&&TIERS[0].id)||"default",expTiers=(()=>{const ids=new Set(knownTierIds());EXPS.forEach(e=>(e.RES||[]).forEach(r=>ids.add(r.tier)));return[...ids].map(id=>({id,label:tierLabel(id)}));})();
   const sel=(val,set)=>{const s=h("select",{style:"width:auto;max-width:300px",onchange:e=>{set(e.target.value);renderView();}},opts.map(o=>h("option",{value:o,selected:o===val},expLabel(o))));return s;};
   const A=recsOf(expA),B=recsOf(expB);
-  const sa=choiceIds(A),sb=choiceIds(B),dset=new Set([...sa].filter(x=>sb.has(x)&&S.dilemmas.some(d=>d.id===x)));
+  const sa=choiceIds(A),sb=choiceIds(B),dset=new Set([...sa].filter(x=>sb.has(x)&&measureIds(M()).includes(x)&&S.dilemmas.some(d=>d.id===x)));
   const rows=[h("tr",{},h("th",{},"Condition"),h("th",{},expLabel(expA)),h("th",{},expLabel(expB)),h("th",{},"Second minus first"))];
   baseConditions().forEach(b=>{
     const x=pooledRecs(A,b.id,tier,dset),y=pooledRecs(B,b.id,tier,dset);if(!x.n&&!y.n)return;
