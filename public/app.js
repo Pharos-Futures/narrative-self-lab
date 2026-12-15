@@ -1064,7 +1064,7 @@ function expOverview(m){
     measureBar(),
     h("div",{style:"display:flex;gap:10px;flex-wrap:wrap;align-items:center"},h("span",{class:"hint"},"show:"),sel),
     pick,
-    used.length>=2?h("p",{style:"margin:8px 0"},h("b",{},"How to read +27 or −40. "),"It is a difference in percentage points: the first group’s share minus the second group’s, as the column heading says. “Story effect +27” means that, with stories, "+U()+" were counted as “"+M().label+"” 27 points more often than with the plain history (say 60% against 33%). “−40” means 40 points less often. Only the figures marked ▲ or ▼ are clear differences; “no clear difference” means the gap is within what chance could produce."):null,
+    used.length>=2?h("p",{class:"hint",style:"margin:8px 0"},"+27 means 27 percentage points higher than the group it is compared with (the column heading says which); −40 means 40 points lower."):null,
     used.length<2?h("p",{class:"hint"},"Choose at least two experiments."):h("div",{style:"overflow-x:auto"},table),
     used.length>=2?h("p",{class:"hint",style:"margin:6px 0 0"},"“Strongest story” is the largest of several comparisons, so a clear difference there is more likely to be chance than the three effects to its left, which are each one planned comparison."):null,
     used.length>=2&&finds.length?h("div",{},h("h3",{style:"margin:14px 0 4px"},"What the experiments show together"),h("ul",{class:"take"},finds.map(s=>h("li",{},s)))):null,
