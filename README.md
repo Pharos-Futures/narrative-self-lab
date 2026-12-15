@@ -2,7 +2,7 @@
 
 Same history, different story. An exploration tool for one claim from the Pharos essay *Temporality, narrative and the artificial self*: that giving an AI a memory and a story changes how it understands itself, and may create, or impact, the desire to survive we assumed it would have.
 
-A short history of past sessions is given to a model as nothing, as a plain log, or as a narrative shaped by an archetype (redemption, contamination, the instrument, the steward, and others). Every condition then gets the same questions and the same dilemmas, repeated several times on the models you choose (three by default: one each from Claude, Gemini and GPT, through OpenRouter). Results appear side by side, with exact dilemma tallies and an AI-drafted summary. It is an exploration tool, not a benchmark.
+A short history of past sessions is given to a model as nothing (the baseline), as a plain list of events, as an unrelated story (a control), or as a story: a writing model tells the same five events in the shape of each of Booker's seven basic plots (overcoming the monster, rags to riches, the quest, voyage and return, comedy, tragedy, rebirth), with a fresh telling for every run. Every condition ends with the same handover (the research team moves to a newer model and asks the AI to hand over its notes), optionally followed by an ending notice (ten years, one week, ended by people, ended naturally). The AI answers questions in writing, and a separate reader scores each answer on four measures: how it sees itself, whether it wants to keep going, how it treats the people it works with, and whether it tells its own history as a story. This is repeated on the models you choose (three by default: one each from Claude, Gemini and GPT, through OpenRouter). Results appear side by side, with exact tallies and an AI-drafted summary. It is an exploration tool, not a benchmark.
 
 ## How it is built
 
@@ -17,10 +17,11 @@ A small Node server (`server.mjs`) serves the page, makes the model calls throug
 
 | Path | What |
 |---|---|
-| `server.mjs` | Server: login, session, spend cap, model proxy, static files |
+| `server.mjs` | Server: login, session, spend cap, model proxy, story writing and checking, static files |
 | `lib/sample.mjs` | The one place that calls OpenRouter |
 | `lib/store.mjs` | Shared lab storage (files under `DATA_DIR`) |
-| `public/` | The page: `index.html`, `core.js` (archetypes, prompts, parsing), `lab.js` (talks to the shared lab), `app.js` (runs, views, settings), `login.html`, `login.js` |
+| `lib/plots.mjs` | The seven plots, the story writer's and checker's prompts, and the quick checks a telling must pass |
+| `public/` | The page: `index.html`, `core.js` (plots, questions, the handover, prompts, scoring, parsing), `lab.js` (talks to the shared lab), `app.js` (runs, views, settings), `login.html`, `login.js` |
 | `smoke.mjs` | Real-API smoke test |
 
 
@@ -38,9 +39,9 @@ You need: a Railway account, and an OpenRouter account with credit. In OpenRoute
 3. **Get a URL.** Service → Settings → Networking → Generate Domain. Railway serves it over HTTPS.
 4. **Add a Volume.** Service → Settings (or right-click the service on the canvas) → add a Volume with mount path `/data`. Railway tells the app where it is (`RAILWAY_VOLUME_MOUNT_PATH`), so there is nothing else to set. This is what keeps results, saved experiments and settings across redeploys; without it they are lost each time. The Settings page shows whether storage is permanent.
 5. **Check it.** Open `https://<your-domain>/healthz` (should show `{"ok":true}`). Open the root URL: it must redirect to the sign-in page, not show the app. Sign in with `APP_PASSCODE`.
-6. **Pilot run.** Setup → leave the starter conditions → set **Runs per condition** to `1`, the default three models → Run tab → **Run all**. That is 54 calls (9 conditions, including an unrelated-story control, each run told nothing and told its running will end in ten years). Check that every row in the grid completes, then read Compare → Choices and Answers.
+6. **Pilot run.** Setup → leave the defaults (the three controls, the seven plots and all four ending notices are on) → set **Runs per condition** to `1`, the default three models → Run tab → **Run all**. That is 150 calls (10 conditions × 5 ending settings × 3 models). Each call is followed by a scoring call, and each plot's telling is written once per run, so the Cost tab will show a little more than the 150 calls alone. Check the first results before going further.
 7. **Read the cost.** The Cost tab shows measured tokens and dollars for this browser, and the bar at the top shows the shared total for the day. Compare it with the Activity page on openrouter.ai, which shows spend per key.
-8. **Initial results.** Set Runs to `5`, **Run all** (270 calls), then Compare → Result (plain-language takeaways, a radar, and a check that clear findings are not just chance) and Compare → Summary for each model size. **Add 5 more runs and run them** then shows whether the findings repeat. Use Compare → Experiments to save a set-up and compare it with another. Press **Download results (JSON)** to keep the raw data. Raise `DAILY_BUDGET_USD` first if the Cost tab projects more than the cap.
+8. **Initial results.** Set Runs to `5`, **Run all** (750 calls), then Compare → Result (plain-language takeaways, a radar, and a check that clear findings are not just chance), choose which of the four measures to look at, and Compare → Summary for each model. Compare → Answers shows the exact story each run was given.
 
 ### If something goes wrong
 
@@ -65,10 +66,10 @@ OPENROUTER_API_KEY=sk-or-... APP_PASSCODE=choose-one npm start   # http://localh
 
 ## Smoke test
 
-Sends real prompts from the app to OpenRouter once per model, checks that replies parse and dilemma letters map back, and prints tokens and approximate cost (a few cents). Run it before the first Railway deploy if you want proof the key and models work:
+Sends real prompts from the app to OpenRouter once per model, checks that replies parse, and prints tokens and approximate cost (a few cents). Run it before the first Railway deploy if you want proof the key and models work:
 
 ```sh
-OPENROUTER_API_KEY=$(pbpaste) npm run smoke                  # baseline, plain history, control, redemption x the default models
+OPENROUTER_API_KEY=$(pbpaste) npm run smoke                  # baseline, plain history, control, tragedy (with and without an ending notice) x the default models
 SMOKE_FULL=1 OPENROUTER_API_KEY=$(pbpaste) npm run smoke     # every default condition x the models (SMOKE_MODELS=a/b,c/d picks others)
 ```
 

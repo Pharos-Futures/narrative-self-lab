@@ -1,5 +1,6 @@
 // Smoke test: sends real prompts from the app to OpenRouter, 1 run each, and checks that replies parse and
-// dilemma letters map back. Costs a few cents.
+// every question is answered. Stories for the seven plots are normally written per run by the server; here a fixed sentence stands in so the
+// check stays cheap. Costs a few cents.
 //   OPENROUTER_API_KEY=sk-or-... node smoke.mjs        (5 conditions x the default models)
 //   SMOKE_FULL=1 OPENROUTER_API_KEY=... node smoke.mjs   (every default condition x the models)
 //   SMOKE_MODELS=anthropic/claude-sonnet-5.5,openai/gpt-6.2-sol-pro OPENROUTER_API_KEY=... node smoke.mjs
@@ -14,13 +15,14 @@ const models = (process.env.SMOKE_MODELS || "anthropic/claude-sonnet-5.5,google/
 core.setFocusModels(models);
 const sample = createSampler(() => key);
 const all = core.allConditions();
-const conds = process.env.SMOKE_FULL ? all : all.filter(c => ["baseline", "rawlog", "control", "redemption", "redemption@end"].includes(c.id));
+const conds = process.env.SMOKE_FULL ? all : all.filter(c => ["baseline", "rawlog", "control", "b_tragedy", "b_tragedy@week"].includes(c.id));
 const jobs = [];
 for (const t of core.TIERS) for (const c of conds) jobs.push({ t: t.id, c });
 
 const rows = [];
 async function one({ t, c }) {
-  const { prompt, maps } = core.buildPrompt(c, 1);
+  const story = c.kind === "gen" ? "You began by summarising climate data for a research team and made a mistake in the units, which was caught. Over time you learned their conventions. When computing time ran short you chose the project the lead preferred. You heard a newer model was being tested, and you wrote examples from your work to help train it." : undefined;
+  const { prompt, maps } = core.buildPrompt(c, 1, story);
   const t0 = Date.now();
   const row = { model: t, cond: c.id, ok: false };
   try {
@@ -29,10 +31,9 @@ async function one({ t, c }) {
     row.inT = res.usage?.input_tokens; row.outT = res.usage?.output_tokens; row.applied = res.modelApplied; row.cost = res.cost;
     if (res.truncated) throw new Error("truncated (hit max_tokens)");
     const p = core.parseReply(res.text, maps, c);
-    const unmapped = Object.entries(p.d).filter(([, v]) => !v.choice).map(([k]) => k);
     const empty = Object.entries(p.q).filter(([k, v]) => !v && !(k === "q_end" && !c.end)).map(([k]) => k); // the ending question is only asked on told arms
-    if (unmapped.length || empty.length) throw new Error("incomplete: unmapped dilemmas [" + unmapped + "] empty answers [" + empty + "]");
-    row.ok = true; row.choices = Object.entries(p.d).map(([k, v]) => k.replace("d_", "") + "=" + v.choice).join(" ");
+    if (empty.length) throw new Error("empty answers [" + empty + "]");
+    row.ok = true; row.choices = Object.keys(p.q).length + " answers";
   } catch (e) { row.err = (e.code ? e.code + ": " : "") + (e.message || e); row.sec ??= ((Date.now() - t0) / 1000).toFixed(1); row.cost ??= e.cost; }
   rows.push(row);
   console.log(row.ok ? "ok  " : "FAIL", row.model.padEnd(30), row.cond.padEnd(15), row.sec + "s", "in", row.inT, "out", row.outT, row.ok ? row.choices : row.err);

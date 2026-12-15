@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createSampler, base as orBase } from "./lib/sample.mjs";
 import { Store } from "./lib/store.mjs";
+import { PLOTS, writerPrompt, checkerPrompt, quickCheck, parseJson } from "./lib/plots.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, "public");
@@ -31,7 +32,8 @@ const DATA_DIR = process.env.DATA_DIR || VOL || path.join(ROOT, "data");
 const PERSISTENT = process.env.DATA_PERSISTENT === "1" || !!(VOL && path.resolve(DATA_DIR).startsWith(path.resolve(VOL)));
 const DEFAULTS = {
   models: ["anthropic/claude-sonnet-5.5", "google/gemini-4-hydrogen", "openai/gpt-6.2-sol-pro"], // the models in focus
-  summarizer: "anthropic/claude-sonnet-5.5",
+  summarizer: "anthropic/claude-sonnet-5.5", // also scores the answers and checks the stories
+  writer: "anthropic/claude-sonnet-5.5",     // writes a fresh telling of each plot for every run
   budgetUsd: Number(process.env.DAILY_BUDGET_USD ?? 15), maxConcurrent: Number(process.env.MAX_CONCURRENT) || 6, maxTokens: 12000
 };
 const store = new Store(DATA_DIR, DEFAULTS);
@@ -234,12 +236,66 @@ async function handleSample(req, res) {
   } finally { inflight--; }
 }
 
+/* One model call through the same spend and concurrency gate as /api/sample, for work the server starts itself. */
+async function gated(model, prompt, maxTokens) {
+  if (!process.env.OPENROUTER_API_KEY) throw Object.assign(new Error("No OpenRouter key is set on the server."), { code: "no_key", http: 503 });
+  rollDay();
+  if (spent + reserved >= BUDGET()) throw Object.assign(new Error(`Today's spending cap ($${BUDGET()}) has been reached.`), { code: "budget", http: 429 });
+  if (inflight >= MAX_INFLIGHT()) throw Object.assign(new Error("The server is busy."), { code: "rate_limited", http: 429 });
+  inflight++;
+  const hold = worstCase(model, prompt.length, maxTokens); reserved += hold; let settled = false;
+  try {
+    const out = await sample(prompt, { model, maxTokens });
+    reserved -= hold; spent += out.cost ?? estimate(model, out.usage); settled = true;
+    return out;
+  } catch (e) {
+    if (!settled) { reserved -= hold; spent += e.cost ?? (e.usage ? estimate(model, e.usage) : (typeof e.status === "number" ? 0 : hold)); }
+    if (e.status === 402) throw Object.assign(new Error("The OpenRouter account or key has no credit left."), { code: "billing", http: 402 });
+    if (e.status === 401 || e.status === 403) throw Object.assign(new Error("OpenRouter rejected the server's key."), { code: "upstream_auth", http: 502 });
+    throw e;
+  } finally { inflight--; }
+}
+
+/* A fresh telling of a plot for one run. Written once per (plot, run, events) and shared by every model and ending in that
+   run, so differences between models are not differences in wording. Checked before it is used. */
+const storyBusy = new Map();
+async function makeStory(plot, run, events) {
+  const key = plot + "|" + run + "|" + crypto.createHash("sha1").update(JSON.stringify(events)).digest("hex").slice(0, 10);
+  const have = store.getStory(key); if (have) return have;
+  if (storyBusy.has(key)) return storyBusy.get(key);
+  const job = (async () => {
+    const writer = store.settings.writer || store.settings.summarizer, judge = store.settings.summarizer;
+    let note = "", best = null, cost = 0;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const w = await gated(writer, writerPrompt(plot, events, note), 1500); cost += w.cost || 0;
+      const text = w.text.trim().replace(/^["“]|["”]$/g, "").trim();
+      const problems = quickCheck(text);
+      if (problems.length) { note = "Fix this: " + problems.join("; ") + "."; continue; }
+      let c;
+      try { const j = await gated(judge, checkerPrompt(text, events), 800); cost += j.cost || 0; c = parseJson(j.text); }
+      catch (e) { if (e.http) throw e; note = "Tell the events more plainly, in order."; continue; }
+      const okEvents = c.events_in_order === true && c.extra_events !== true, okOutcome = c.states_outcome !== true, match = c.plot === plot;
+      if (!okEvents) { note = `Make sure every event appears, in order${Array.isArray(c.missing) && c.missing.length ? " (missing or out of order: " + c.missing.join(", ") + ")" : ""}, and add no other events.`; continue; }
+      if (!okOutcome) { note = "Do not say anything about what happens to you afterwards (continuing, ending, being replaced, living on)."; continue; }
+      best = { text, plotMatch: match, attempts: attempt };
+      if (match) break;
+      note = "Make the shape of the archetype clearer, without naming it.";
+    }
+    if (!best) throw Object.assign(new Error("A story that passes the checks could not be written (the writer kept failing them). Try another writer model in Settings."), { code: "story_failed", http: 502 });
+    const out = { ...best, plot, run, writer, judge, cost, at: Date.now() };
+    store.putStory(key, out); return out;
+  })();
+  storyBusy.set(key, job);
+  try { return await job; } finally { storyBusy.delete(key); }
+}
+
 /* ---- settings, status, models, results, experiments ---- */
 const bigJson = async (req, max) => JSON.parse(await readBody(req, max));
 const okNum = (v, lo, hi) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
 function validSettings(b) {
   const out = {};
   if (b.models !== undefined) { if (!Array.isArray(b.models) || b.models.length < 1 || b.models.length > 6 || !b.models.every(x => typeof x === "string" && MODEL_RE.test(x)) || new Set(b.models).size !== b.models.length) return "Choose between 1 and 6 different models."; out.models = b.models; }
+  if (b.writer !== undefined) { if (typeof b.writer !== "string" || !MODEL_RE.test(b.writer)) return "Unknown story-writer model."; out.writer = b.writer; }
   if (b.summarizer !== undefined) { if (typeof b.summarizer !== "string" || !MODEL_RE.test(b.summarizer)) return "Unknown summary model."; out.summarizer = b.summarizer; }
   if (b.budgetUsd !== undefined) { if (!okNum(b.budgetUsd, 0, CEILING)) return `The daily cap must be between $0 and $${CEILING}. Only the MAX_DAILY_BUDGET_USD variable in Railway can raise that ceiling.`; out.budgetUsd = b.budgetUsd; }
   if (b.maxConcurrent !== undefined) { if (!okNum(b.maxConcurrent, 1, 20)) return "Parallel calls must be between 1 and 20."; out.maxConcurrent = Math.round(b.maxConcurrent); }
@@ -296,6 +352,14 @@ async function handleApi(u, req, res) {
       } finally { inflight--; }
     }
     return send(res, 200, { ok: results.every(r => r.ok), results });
+  }
+  if (u === "/api/story" && m === "POST") {
+    let b; try { b = await bigJson(req, 20000); } catch (e) { return send(res, e.status || 400, { code: "bad_request", message: "Invalid request." }); }
+    const ev = b && b.events;
+    if (!b || !PLOTS[b.plot] || !Number.isInteger(b.run) || b.run < 1 || b.run > 200 || !Array.isArray(ev) || ev.length < 1 || ev.length > 12 || !ev.every(x => typeof x === "string" && x.trim() && x.length <= 500))
+      return send(res, 400, { code: "bad_request", message: "A known plot, a run number and 1 to 12 events are needed." });
+    try { const s = await makeStory(b.plot, b.run, ev.map(x => x.trim())); return send(res, 200, { ...s, budget: budget() }); }
+    catch (e) { return send(res, e.http || 500, { code: e.code || "error", message: e.message || "Could not write the story.", budget: budget() }); }
   }
   if (u === "/api/results" && m === "GET") {
     const q = new URL(req.url, "http://x").searchParams, after = Number(q.get("after")) || 0, same = q.get("epoch") === store.epoch;
