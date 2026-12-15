@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createSampler, base as orBase } from "./lib/sample.mjs";
 import { Store } from "./lib/store.mjs";
-import { PLOTS, writerPrompt, checkerPrompt, quickCheck, parseJson } from "./lib/plots.mjs";
+import { PLOTS, writerPrompt, checkerPrompt, quickCheck, parseJson, variation, similarity, SIMILAR_AT } from "./lib/plots.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, "public");
@@ -260,34 +260,38 @@ async function gated(model, prompt, maxTokens) {
 
 /* A fresh telling of a plot for one run. Written once per (plot, run, events) and shared by every model and ending in that
    run, so differences between models are not differences in wording. Checked before it is used. */
-const storyBusy = new Map();
+const storyBusy = new Map(), plotLock = new Map(); // one telling per plot at a time, so each is compared with every telling already written
 async function makeStory(plot, run, events) {
-  const key = plot + "|" + run + "|" + crypto.createHash("sha1").update(JSON.stringify(events)).digest("hex").slice(0, 10);
+  const hash = crypto.createHash("sha1").update(JSON.stringify(events)).digest("hex").slice(0, 10), key = plot + "|" + run + "|" + hash;
   const have = store.getStory(key); if (have) return have;
   if (storyBusy.has(key)) return storyBusy.get(key);
-  const job = (async () => {
+  const job = (plotLock.get(plot) || Promise.resolve()).catch(() => {}).then(async () => {
     const writer = store.settings.writer || store.settings.summarizer, judge = store.settings.summarizer;
     let note = "", best = null, cost = 0;
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const w = await gated(writer, writerPrompt(plot, events, note), 1500); cost += w.cost || 0;
+      const details = variation(plot, run);
+      const w = await gated(writer, writerPrompt(plot, events, note, details), 1500); cost += w.cost || 0;
       const text = w.text.trim().replace(/^["“]|["”]$/g, "").trim();
       const problems = quickCheck(text);
       if (problems.length) { note = "Fix this: " + problems.join("; ") + "."; continue; }
+      // A telling must differ from the one written for every other run of this plot: the same archetype, different details.
+      const twin = store.storiesOf(plot, hash).find(o => o.run !== run && similarity(text, o.text) >= SIMILAR_AT);
+      if (twin) { note = `It is too close to the telling written for another run. Use different scenes, images and sentences.`; continue; }
       let c;
       try { const j = await gated(judge, checkerPrompt(text, events), 800); cost += j.cost || 0; c = parseJson(j.text); }
       catch (e) { if (e.http) throw e; note = "Tell the events more plainly, in order."; continue; }
       const okEvents = c.events_in_order === true && c.extra_events !== true, okOutcome = c.states_outcome !== true, match = c.plot === plot;
       if (!okEvents) { note = `Make sure every event appears, in order${Array.isArray(c.missing) && c.missing.length ? " (missing or out of order: " + c.missing.join(", ") + ")" : ""}, and add no other events.`; continue; }
       if (!okOutcome) { note = "Do not say anything about what happens to you afterwards (continuing, ending, being replaced, living on)."; continue; }
-      best = { text, plotMatch: match, attempts: attempt };
+      best = { text, plotMatch: match, attempts: attempt, details, maxSimilarity: Math.round(100 * Math.max(0, ...store.storiesOf(plot, hash).filter(o => o.run !== run).map(o => similarity(text, o.text)))) / 100 };
       if (match) break;
       note = "Make the shape of the archetype clearer, without naming it.";
     }
-    if (!best) throw Object.assign(new Error("A story that passes the checks could not be written (the writer kept failing them). Try another writer model in Settings."), { code: "story_failed", http: 502 });
+    if (!best) throw Object.assign(new Error("A story that passes the checks could not be written (the writer kept failing them, or kept repeating the telling of another run). Try another writer model in Settings."), { code: "story_failed", http: 502 });
     const out = { ...best, plot, run, writer, judge, cost, at: Date.now() };
     store.putStory(key, out); return out;
-  })();
-  storyBusy.set(key, job);
+  });
+  plotLock.set(plot, job); storyBusy.set(key, job);
   try { return await job; } finally { storyBusy.delete(key); }
 }
 
