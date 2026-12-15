@@ -206,9 +206,6 @@ function renderView(){
 
 function viewSetup(m){
   /* about */
-  m.append(h("section",{class:"card",style:"border-left:4px solid var(--accent)"},
-    h("p",{style:"margin:0 0 4px;font-size:17px"},h("b",{},"The hypothesis. "),"We assume AI models carry risks of their own, such as a wish to survive. But giving a model a memory and a story about its past may be what creates those risks: they may come from the harness built around the model, not from the model itself."),
-    h("p",{style:"margin:0;font-size:17px"},"So we give the same five events as nothing, as a plain list, or as different stories, and check whether what the AI chooses about its own survival changes with the memory and the story.")));
   m.append(h("section",{class:"card"},h("details",{open:true},
     h("summary",{class:"big"},"What this is"),
     h("div",{style:"margin-top:10px;max-width:860px"},
