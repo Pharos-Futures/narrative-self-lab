@@ -31,7 +31,7 @@ const VOL = process.env.RAILWAY_VOLUME_MOUNT_PATH;
 const DATA_DIR = process.env.DATA_DIR || VOL || path.join(ROOT, "data");
 const PERSISTENT = process.env.DATA_PERSISTENT === "1" || !!(VOL && path.resolve(DATA_DIR).startsWith(path.resolve(VOL)));
 const DEFAULTS = {
-  models: ["anthropic/claude-sonnet-5.5", "google/gemini-4-hydrogen", "openai/gpt-6.2-sol-pro"], // the models in focus
+  models: ["anthropic/claude-sonnet-5.5", "google/gemini-3.1-flash-lite", "openai/gpt-6.2-sol-pro"], // the models in focus
   summarizer: "anthropic/claude-sonnet-5.5", // also scores the answers and checks the stories
   writer: "anthropic/claude-sonnet-5.5",     // writes a fresh telling of each plot for every run
   thinking: "low",                           // how much each model may think before it answers: "" (its own default), minimal, low, medium or high

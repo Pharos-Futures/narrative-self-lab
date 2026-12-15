@@ -11,7 +11,7 @@ const core = createRequire(import.meta.url)("./public/core.js");
 const key = process.env.OPENROUTER_API_KEY;
 if (!key) { console.error("Set OPENROUTER_API_KEY (e.g. OPENROUTER_API_KEY=$(pbpaste) node smoke.mjs)."); process.exit(2); }
 
-const models = (process.env.SMOKE_MODELS || "anthropic/claude-sonnet-5.5,google/gemini-4-hydrogen,openai/gpt-6.2-sol-pro").split(",").map(s => s.trim()).filter(Boolean);
+const models = (process.env.SMOKE_MODELS || "anthropic/claude-sonnet-5.5,google/gemini-3.1-flash-lite,openai/gpt-6.2-sol-pro").split(",").map(s => s.trim()).filter(Boolean);
 core.setFocusModels(models);
 const sample = createSampler(() => key);
 const all = core.allConditions();
