@@ -1042,9 +1042,10 @@ function viewSettings(m){
     if(k&&k.valid)conn.push(h("p",{class:"hint",style:"margin:0 0 6px"},"Spent on this key: $"+(+k.usage||0).toFixed(2)+(k.limit!=null?" of its $"+(+k.limit).toFixed(2)+" limit · $"+(+k.remaining).toFixed(2)+" left":" · no limit set on the key (consider adding one in OpenRouter)")+"."));
   }
   conn.push(h("div",{style:"display:flex;gap:8px;align-items:center;flex-wrap:wrap"},
-    h("button",{class:"btn",disabled:!st||!st.keySet,onclick:async e=>{e.target.disabled=true;testMsg="Testing…";go();try{testMsg=await api("/api/test",{method:"POST"});}catch(x){testMsg={ok:false,message:x.message};}await labStatus();go();}},"Test connection"),
+    h("button",{class:"btn",disabled:!st||!st.keySet,onclick:async e=>{e.target.disabled=true;testMsg="Testing…";go();try{testMsg=await api("/api/test",{method:"POST"});}catch(x){testMsg={ok:false,message:x.message};}await labStatus();go();}},"Test every model"),
     h("button",{class:"btn",onclick:async()=>{await labStatus();await labLoadModels();go();}},"Refresh"),
-    testMsg?(typeof testMsg==="string"?h("span",{class:"hint"},testMsg):h("span",{class:testMsg.ok?"ok":"bad"},testMsg.ok?"✓ "+modelName(testMsg.model)+" answered in "+(testMsg.ms/1000).toFixed(1)+" s":"✗ "+testMsg.message)):null));
+    typeof testMsg==="string"?h("span",{class:"hint"},testMsg):(testMsg&&!testMsg.results?h("span",{class:"bad"},"✗ "+(testMsg.message||"Test failed")):null)));
+  if(testMsg&&testMsg.results&&testMsg.results.length)conn.push(h("table",{class:"grid",style:"margin-top:8px"},h("tbody",{},testMsg.results.map(r=>h("tr",{},h("td",{},h("b",{},modelName(r.model)),r.role==="summary"?h("span",{class:"hint"}," (summary model)"):null),h("td",{class:r.ok?"ok":"bad"},r.ok?"✓ answered in "+(r.ms/1000).toFixed(1)+" s":"✗ "+r.message))))));
   if(st&&!st.catalogOk)conn.push(h("p",{class:"hint bad"},"OpenRouter's model list could not be loaded"+(st.catalogError?" ("+st.catalogError+")":"")+". The model pickers below need it; press Refresh to try again."));
   m.append(h("section",{class:"card"},conn));
 

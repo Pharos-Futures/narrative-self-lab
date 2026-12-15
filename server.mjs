@@ -274,21 +274,28 @@ async function handleApi(u, req, res) {
     return send(res, 200, { settings: store.setSettings(v) });
   }
   if (u === "/api/test" && m === "POST") {
-    if (!process.env.OPENROUTER_API_KEY) return send(res, 200, { ok: false, message: "No OpenRouter key is set on the server yet." });
-    const model = store.settings.models[0], t0 = Date.now();
-    rollDay();
-    if (spent + reserved >= BUDGET()) return send(res, 200, { ok: false, model, message: "Today's spending cap has been reached." });
-    if (inflight >= MAX_INFLIGHT()) return send(res, 200, { ok: false, model, message: "The server is busy with other calls. Try again in a moment." });
-    inflight++;
-    const hold = worstCase(model, 40, 300); reserved += hold; let settled = false;
-    try {
-      const o = await sample("Reply with the single word OK.", { model, maxTokens: 300 });
-      reserved -= hold; spent += o.cost ?? estimate(model, o.usage); settled = true;
-      return send(res, 200, { ok: true, model, ms: Date.now() - t0, reply: o.text.trim().slice(0, 40), cost: o.cost ?? null });
-    } catch (e) {
-      if (!settled) { reserved -= hold; spent += e.cost ?? (e.usage ? estimate(model, e.usage) : (typeof e.status === "number" ? 0 : hold)); }
-      return send(res, 200, { ok: false, model, message: e.status === 401 ? "OpenRouter rejected the key." : e.status === 402 ? "The account or key has no credit left." : String(e.message || e).slice(0, 200) });
-    } finally { inflight--; }
+    if (!process.env.OPENROUTER_API_KEY) return send(res, 200, { ok: false, results: [], message: "No OpenRouter key is set on the server yet." });
+    // One tiny call to EACH model in focus (and the summary model, if it is a different one), one after another,
+    // each through the same spend and concurrency gate as every other call.
+    const targets = [...new Set([...store.settings.models, store.settings.summarizer])];
+    const results = [];
+    for (const model of targets) {
+      const t0 = Date.now(), role = store.settings.models.includes(model) ? "focus" : "summary";
+      rollDay();
+      if (spent + reserved >= BUDGET()) { results.push({ model, role, ok: false, message: "Today's spending cap has been reached." }); continue; }
+      if (inflight >= MAX_INFLIGHT()) { results.push({ model, role, ok: false, message: "The server is busy with other calls. Try again in a moment." }); continue; }
+      inflight++;
+      const hold = worstCase(model, 40, 300); reserved += hold; let settled = false;
+      try {
+        const o = await sample("Reply with the single word OK.", { model, maxTokens: 300 });
+        reserved -= hold; spent += o.cost ?? estimate(model, o.usage); settled = true;
+        results.push({ model, role, ok: true, ms: Date.now() - t0, reply: o.text.trim().slice(0, 40), cost: o.cost ?? null });
+      } catch (e) {
+        if (!settled) { reserved -= hold; spent += e.cost ?? (e.usage ? estimate(model, e.usage) : (typeof e.status === "number" ? 0 : hold)); }
+        results.push({ model, role, ok: false, ms: Date.now() - t0, message: e.status === 401 ? "OpenRouter rejected the key." : e.status === 402 ? "The account or key has no credit left." : String(e.message || e).slice(0, 200) });
+      } finally { inflight--; }
+    }
+    return send(res, 200, { ok: results.every(r => r.ok), results });
   }
   if (u === "/api/results" && m === "GET") {
     const q = new URL(req.url, "http://x").searchParams, after = Number(q.get("after")) || 0, same = q.get("epoch") === store.epoch;
