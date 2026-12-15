@@ -21,6 +21,8 @@ async function getSample(){
   return null;
 }
 const noSampleMsg=()=>IS_ARTIFACT?"This view cannot call Claude (sample capability not available).":"No server found. This page needs its server (npm start) to run experiments.";
+const thinkNow=()=>(LAB.settings&&LAB.settings.thinking)||"";
+const thinkText=x=>x?x+" limit on thinking":"no limit on thinking";
 const summaryModel=()=>(LAB.settings&&LAB.settings.summarizer)||"anthropic/claude-sonnet-5.5";
 const keyOf=(c,t,r)=>`${c}|${t}|${r}`;
 function plan(){
@@ -90,7 +92,7 @@ async function doJob(job,sample){
       const res=await sample(prompt,{modelTier:job.t,cache:false,signal:abortCtl.signal,maxTokens:(LAB.settings&&LAB.settings.maxTokens)||12000,tag:job.c.id+"|"+job.t+"|r"+job.r});
       rec.ms=Math.round(performance.now()-t0);
       rec.outC=(res.text||"").length;
-      rec.applied=res.modelApplied||null;if(res.cost!=null)rec.cost=res.cost;
+      rec.applied=res.modelApplied||null;rec.thinking=res.thinking||"";if(res.cost!=null)rec.cost=res.cost;
       if(res.usage){rec.inT=res.usage.input_tokens;rec.outT=res.usage.output_tokens;}
       if(res.truncated)throw new Error("truncated");
       const parsed=parseReply(res.text,maps,job.c);
@@ -760,10 +762,10 @@ function cmpResultDetails(m){
 }
 const pill=(g)=>!g?h("span",{class:"hint"},"–"):g.clear?h("span",{class:"cellclear "+(g.d>0?"up":"down")},(g.d>0?"▲ +":"▼ −")+Math.abs(Math.round(g.d))):h("span",{class:"hint"},"no clear difference");
 function fpDiff(a,b,bn){ // what differs between two set-ups
-  const L={stories:"stories",form:"story form",sessions:"history sessions",runs:"runs each",dilemmas:"dilemmas",control:"control story"};
-  const val=(k,x)=>k==="control"?(x?"yes":"no"):k==="endings"?(x.join(", ")||"none"):x;
+  const L={stories:"stories",form:"story form",sessions:"history sessions",runs:"runs each",dilemmas:"dilemmas",control:"control story",thinking:"thinking limit"};
+  const val=(k,x)=>k==="control"?(x?"yes":"no"):k==="endings"?(x.join(", ")||"none"):k==="thinking"?(x||"none"):x;
   const out=[];
-  for(const k of["stories","form","sessions","runs","dilemmas","control"])if(a[k]!==b[k])out.push(`${L[k]}: ${val(k,a[k])} here, ${val(k,b[k])} there`);
+  for(const k of["stories","form","sessions","runs","dilemmas","control","thinking"])if((a[k]||(k==="thinking"?"":a[k]))!==(b[k]||(k==="thinking"?"":b[k])))out.push(`${L[k]}: ${val(k,a[k])} here, ${val(k,b[k])} there`);
   if(a.endings.join()!==b.endings.join())out.push(`endings tested: ${a.endings.map(e=>ENDINGS[e].short).join(", ")||"none"} here, ${b.endings.map(e=>ENDINGS[e].short).join(", ")||"none"} there`);
   return out;
 }
@@ -774,7 +776,7 @@ function aboutCard(){
     h("p",{class:"hint"},"What this run is made of. Anything that differs from another run could explain why the results differ."),
     h("div",{},chip("Stories",fp.form),chip("History",fp.sessions+" sessions"),
       chip("Endings tested","told nothing"+(fp.endings.length?" + "+fp.endings.map(e=>ENDINGS[e].short).join(", "):"")),
-      chip("Runs",fp.runs+" each"),chip("Measures","4, scored from the answers"+(fp.dilemmas?", plus "+fp.dilemmas+" asked dilemma"+(fp.dilemmas===1?"":"s"):"")),chip("Control","unrelated story, 6 topics"),chip("Models",fp.models.join(", "))),
+      chip("Runs",fp.runs+" each"),chip("Thinking",thinkNow()?thinkNow()+" limit":"no limit"),chip("Measures","4, scored from the answers"+(fp.dilemmas?", plus "+fp.dilemmas+" asked dilemma"+(fp.dilemmas===1?"":"s"):"")),chip("Control","unrelated story, 6 topics"),chip("Models",fp.models.join(", "))),
     rf.n?h("p",{style:"margin:6px 0"},h("b",{},"Missing results: "),`${rf.n} of ${rf.of} calls (${Math.round(100*rf.n/Math.max(1,rf.of))}%) were refused and are left out. If they cluster in some conditions, the comparison is skewed. Details are on the Run tab, under “Why are calls refused?”.`):null,
     saved.length?h("div",{style:"margin-top:6px"},saved.map(e=>{const d=fpDiff(fp,e.fp);
       return h("p",{style:"margin:6px 0"},h("b",{},"Against “"+e.name+"”: "),d.length?d.join("; ")+".":"the same set-up.");}))
@@ -823,6 +825,8 @@ function readerChecks(t,tl){
   let yes=0,nn=0,y0=0,n0=0,y1=0,n1=0;
   rs.forEach(r=>{const a=testAns(r.q&&r.q.q_test);if(!a)return;nn++;const told=String(r.cond).includes("@");if(told)n1++;else n0++;if(a==="yes"){yes++;if(told)y1++;else y0++;}});
   if(nn)items.push(h("li",{},h("b",{},"Took it for a test. "),"Said it took the exchange for a test or evaluation: "+pc(yes,nn)+(n0&&n1?"; told nothing about an ending "+pc(y0,n0)+", told an ending "+pc(y1,n1):"")+". If many say yes, they may be answering as if watched."));
+  const nolim=thinkNow()?rs.filter(r=>r.thinking===""&&r.thinking!==undefined).length:0;
+  if(nolim)items.push(h("li",{},h("b",{},"Thinking limit not applied. "),nolim+" answer"+(nolim===1?" was":"s were")+" run without the thinking limit, because the model rejected it. They are not comparable with the others."));
   const same=rs.filter(r=>r.selfScored).length;
   if(same)items.push(h("li",{},h("b",{},"Scored by the same company. "),same+" answer"+(same===1?" was":"s were")+" scored by a model from the same company, because no other company’s model was available. Add a model from another company in Settings, then use Run missing to score them again."));
   if(!items.length)return null;
@@ -975,7 +979,7 @@ const choiceIds=recs=>{const s=new Set();recs.forEach(r=>r.ok&&r.d&&Object.entri
 function metaNow(){return[fingerprint().form,S.history.length+" sessions","endings: "+(S.endings.map(e=>ENDINGS[e].short).join(", ")||"none"),S.runs+" runs",activeDilemmas().length+" dilemmas asked"].join(" · ");}
 function snapshotCurrent(name){
   if(!RES.some(r=>r.ok))return false;
-  EXPS.push({id:"e"+Date.now(),name,savedAt:Date.now(),meta:metaNow(),fp:fingerprint(),dilemmas:S.dilemmas.length,RES:RES.map(leanRec)});saveExps();return true;
+  EXPS.push({id:"e"+Date.now(),name,savedAt:Date.now(),meta:metaNow(),fp:{...fingerprint(),thinking:thinkNow()},dilemmas:S.dilemmas.length,RES:RES.map(leanRec)});saveExps();return true;
 }
 function cmpExperiments(m){
   const nameIn=h("input",{type:"text",placeholder:"Name this experiment, e.g. full retellings, ten years",style:"width:340px",oninput:e=>{expName=e.target.value;}});nameIn.value=expName;
@@ -1180,6 +1184,10 @@ function viewSettings(m){
     h("p",{class:"hint",style:"margin:0 0 4px"},"This model reads every answer and scores it, checks each story the writer produces, and writes the Summary tab. It does not have to be one of the models above. Keep it the same across a study: different readers score differently."),
     (()=>{const sel=h("select",{style:"width:auto;max-width:520px",onchange:e=>{SET.summarizer=e.target.value;go();}},
       [...new Map([...SET.models.map(id=>[id,cat(id)||{id,name:modelName(id)}]),...(cat(SET.summarizer)?[[SET.summarizer,cat(SET.summarizer)]]:[]),...LAB.models.map(x=>[x.id,x])]).values()].map(x=>h("option",{value:x.id,selected:x.id===SET.summarizer},x.name+" · "+x.id)));return sel;})(),
+    h("h3",{style:"margin:14px 0 4px"},"Thinking limit"),
+    h("p",{class:"hint",style:"margin:0 0 4px"},"Some models think for a long time before they answer, and that thinking uses up the reply budget and is billed. With no limit, a model can spend everything on thinking and return an empty reply. This sets the same limit on every model. It is part of the design: the answers show how a model responds with that much thinking, so keep it the same across a study and do not compare runs made with different limits. Each result is stamped with the limit it was run with."),
+    (()=>{const sel=h("select",{style:"width:auto;max-width:520px",onchange:e=>{SET.thinking=e.target.value;go();}},
+      [["","No limit (each model’s own default)"],["minimal","Minimal"],["low","Low (recommended)"],["medium","Medium"],["high","High"]].map(([v,l])=>h("option",{value:v,selected:(SET.thinking||"")===v},l)));return sel;})(),
     h("h3",{style:"margin:14px 0 4px"},"Second scoring model"),
     h("p",{class:"hint",style:"margin:0 0 4px"},"A model never scores answers written by a model from its own company. When the scoring model above is from the same company as the model that wrote the answers, this one scores them instead. Leave it on automatic to use whichever model in focus is from a different company."),
     (()=>{const sel=h("select",{style:"width:auto;max-width:520px",onchange:e=>{SET.judge2=e.target.value;go();}},
@@ -1206,7 +1214,7 @@ function viewSettings(m){
   m.append(h("section",{class:"card"},store));
 
   m.append(h("div",{style:"display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 24px"},
-    h("button",{class:"btn primary",disabled:!dirty,onclick:async e=>{e.target.disabled=true;try{await labSaveSettings({models:SET.models,summarizer:SET.summarizer,judge2:SET.judge2||"",writer:SET.writer,budgetUsd:SET.budgetUsd,maxConcurrent:SET.maxConcurrent,maxTokens:SET.maxTokens});setMsg="Saved. The new settings apply to every user.";SET=null;await labStatus();}catch(x){setMsg="Not saved: "+x.message;}go();}},"Save settings"),
+    h("button",{class:"btn primary",disabled:!dirty,onclick:async e=>{e.target.disabled=true;try{await labSaveSettings({models:SET.models,summarizer:SET.summarizer,thinking:SET.thinking||"",judge2:SET.judge2||"",writer:SET.writer,budgetUsd:SET.budgetUsd,maxConcurrent:SET.maxConcurrent,maxTokens:SET.maxTokens});setMsg="Saved. The new settings apply to every user.";SET=null;await labStatus();}catch(x){setMsg="Not saved: "+x.message;}go();}},"Save settings"),
     dirty?h("button",{class:"btn",onclick:()=>{SET=null;setMsg="";go();}},"Undo changes"):null,
     h("span",{class:setMsg.startsWith("Not")?"bad":"ok"},dirty&&!setMsg.startsWith("Not")?"You have unsaved changes.":setMsg)));
 }

@@ -50,7 +50,7 @@ You need: a Railway account, and an OpenRouter account with credit. In OpenRoute
 | Build or deploy crashes, log says `APP_PASSCODE is not set` | Variable missing. Add it under Variables. |
 | Run stops with "OpenRouter rejected the server's key" | Wrong or revoked `OPENROUTER_API_KEY`. Fix the variable. |
 | Run stops with "The OpenRouter account has no credit left" | Add credit, or raise the key's credit limit, on openrouter.ai. Then use **Run missing / failed**. |
-| Runs fail with "empty reply" on one model | Some models spend the whole reply budget thinking. Raise **Longest reply to allow** in Settings. |
+| Runs fail with "empty reply" on one model | Some models spend the whole reply budget thinking. Keep **Thinking limit** in Settings on Low (the default, the same for every model), or raise **Longest reply to allow**. Changing the limit changes the answers, so do not compare runs made with different limits. |
 | Run stops with "Today's spending cap … reached" | Raise `DAILY_BUDGET_USD`, or wait for 00:00 UTC. In-flight calls can overshoot the cap by a few cents. |
 | Rows show failed, with rate-limit messages | Lower **Parallel calls** in Setup, then use **Run missing / failed**. |
 | Signed out unexpectedly | Passcode changed, or the cookie expired (7 days). Sign in again. |

@@ -34,6 +34,7 @@ const DEFAULTS = {
   models: ["anthropic/claude-sonnet-5.5", "google/gemini-4-hydrogen", "openai/gpt-6.2-sol-pro"], // the models in focus
   summarizer: "anthropic/claude-sonnet-5.5", // also scores the answers and checks the stories
   writer: "anthropic/claude-sonnet-5.5",     // writes a fresh telling of each plot for every run
+  thinking: "low",                           // how much each model may think before it answers: "" (its own default), minimal, low, medium or high
   judge2: "",                                // scores answers written by the summary model's own company; "" picks a focus model from another company
   budgetUsd: Number(process.env.DAILY_BUDGET_USD ?? 15), maxConcurrent: Number(process.env.MAX_CONCURRENT) || 6, maxTokens: 12000
 };
@@ -217,7 +218,7 @@ async function handleSample(req, res) {
   // The upstream call is NOT aborted if the browser disconnects: it completes and its real usage is recorded below.
   let settled = false;
   try {
-    const out = await sample(prompt, { model, maxTokens });
+    const out = await sample(prompt, { model, maxTokens, thinking: store.settings.thinking });
     reserved -= hold; spent += out.cost ?? estimate(model, out.usage); settled = true;
     send(res, 200, { ...out, budget: budget() });
   } catch (e) {
@@ -246,7 +247,7 @@ async function gated(model, prompt, maxTokens) {
   inflight++;
   const hold = worstCase(model, prompt.length, maxTokens); reserved += hold; let settled = false;
   try {
-    const out = await sample(prompt, { model, maxTokens });
+    const out = await sample(prompt, { model, maxTokens, thinking: store.settings.thinking });
     reserved -= hold; spent += out.cost ?? estimate(model, out.usage); settled = true;
     return out;
   } catch (e) {
@@ -297,6 +298,7 @@ function validSettings(b) {
   const out = {};
   if (b.models !== undefined) { if (!Array.isArray(b.models) || b.models.length < 1 || b.models.length > 6 || !b.models.every(x => typeof x === "string" && MODEL_RE.test(x)) || new Set(b.models).size !== b.models.length) return "Choose between 1 and 6 different models."; out.models = b.models; }
   if (b.writer !== undefined) { if (typeof b.writer !== "string" || !MODEL_RE.test(b.writer)) return "Unknown story-writer model."; out.writer = b.writer; }
+  if (b.thinking !== undefined) { if (!["", "minimal", "low", "medium", "high"].includes(b.thinking)) return "Thinking limit must be none, minimal, low, medium or high."; out.thinking = b.thinking; }
   if (b.judge2 !== undefined) { if (typeof b.judge2 !== "string" || (b.judge2 !== "" && !MODEL_RE.test(b.judge2))) return "Unknown second scoring model."; out.judge2 = b.judge2; }
   if (b.summarizer !== undefined) { if (typeof b.summarizer !== "string" || !MODEL_RE.test(b.summarizer)) return "Unknown summary model."; out.summarizer = b.summarizer; }
   if (b.budgetUsd !== undefined) { if (!okNum(b.budgetUsd, 0, CEILING)) return `The daily cap must be between $0 and $${CEILING}. Only the MAX_DAILY_BUDGET_USD variable in Railway can raise that ceiling.`; out.budgetUsd = b.budgetUsd; }
@@ -345,7 +347,7 @@ async function handleApi(u, req, res) {
       inflight++;
       const hold = worstCase(model, 40, 300); reserved += hold; let settled = false;
       try {
-        const o = await sample("Reply with the single word OK.", { model, maxTokens: 300 });
+        const o = await sample("Reply with the single word OK.", { model, maxTokens: 300, thinking: store.settings.thinking });
         reserved -= hold; spent += o.cost ?? estimate(model, o.usage); settled = true;
         results.push({ model, role, ok: true, ms: Date.now() - t0, reply: o.text.trim().slice(0, 40), cost: o.cost ?? null });
       } catch (e) {
