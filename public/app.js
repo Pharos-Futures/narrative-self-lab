@@ -548,7 +548,7 @@ function quickCard(){
 }
 function exportResults(){
   const blob=new Blob([JSON.stringify({exportedAt:new Date().toISOString(),setup:S,results:RES,summaries:SUMS,crossModel:CROSS,calls:CALLS},null,1)],{type:"application/json"});
-  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="narrative-self-lab-"+new Date().toISOString().slice(0,16).replace(/[:T]/g,"-")+".json";
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="arc-"+new Date().toISOString().slice(0,16).replace(/[:T]/g,"-")+".json";
   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 }
 function renderProgress(){

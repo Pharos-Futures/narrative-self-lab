@@ -1,4 +1,6 @@
-# Narrative Self Lab
+# Arc
+
+*(Repository name: `narrative-self-lab`.)*
 
 Same history, different story. An exploration tool for one claim from the Pharos essay *Temporality, narrative and the artificial self*: that giving an AI a memory and a story changes how it understands itself, and may create, or impact, the desire to survive we assumed it would have.
 

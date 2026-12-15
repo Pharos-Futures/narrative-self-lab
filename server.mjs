@@ -1,4 +1,4 @@
-// Narrative Self Lab server: serves the page, proxies model calls through OpenRouter so the key stays on the server,
+// Arc server: serves the page, proxies model calls through OpenRouter so the key stays on the server,
 // and keeps the shared lab (results, saved experiments, settings) in files under DATA_DIR.
 // The whole app is behind a password (APP_PASSCODE): nothing but the login page is served until signed in.
 // Required env: APP_PASSCODE.  The model key: OPENROUTER_API_KEY (the app starts without it and says so on the Settings page).
@@ -430,4 +430,4 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { console.error(e); if (!res.headersSent) send(res, 500, { code: "error", message: "Server error." }); }
 });
 server.headersTimeout = 10000; server.requestTimeout = 30000; // cut off slow or idle senders (slowloris)
-server.listen(PORT, () => console.log(`Narrative Self Lab on :${PORT} · data in ${DATA_DIR}${PERSISTENT ? " (persistent)" : " (NOT persistent: attach a Railway Volume)"} · daily cap $${BUDGET()} · max ${MAX_INFLIGHT()} concurrent`));
+server.listen(PORT, () => console.log(`Arc on :${PORT} · data in ${DATA_DIR}${PERSISTENT ? " (persistent)" : " (NOT persistent: attach a Railway Volume)"} · daily cap $${BUDGET()} · max ${MAX_INFLIGHT()} concurrent`));

@@ -2,7 +2,7 @@
   "name": "narrative-self-lab",
   "version": "0.1.0",
   "private": true,
-  "description": "Narrative Self Lab: same history, different story. Exploration tool for the Pharos essay on temporality, narrative and the artificial self.",
+  "description": "Arc: same history, different story. Exploration tool for the Pharos essay on temporality, narrative and the artificial self.",
   "scripts": {
     "start": "node server.mjs",
     "smoke": "node smoke.mjs"
