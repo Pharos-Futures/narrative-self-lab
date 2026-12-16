@@ -333,6 +333,24 @@ function validSettings(b) {
   if (b.maxTokens !== undefined) { if (!okNum(b.maxTokens, 1000, 32000)) return "Max output tokens must be between 1000 and 32000."; out.maxTokens = Math.round(b.maxTokens); }
   return out;
 }
+/* What a site reader may write: new results and replacements for failed ones. A saved answer stays as it is; if it has no score
+   yet, only the score is taken from the request. Within one batch the first record for a key counts. */
+const SCORE_FIELDS = ["d", "scoredBy", "selfScored", "xcost"];
+function readerRecords(recs) {
+  const out = new Map();
+  for (const r of recs) {
+    if (out.has(r.key)) continue;
+    const have = store.res.get(r.key)?.r;
+    if (!have || !have.ok) out.set(r.key, r);
+    else if (have.unscored && r.ok && !r.unscored && r.d && typeof r.d === "object") {
+      const merged = { ...have, unscored: false };
+      for (const k of SCORE_FIELDS) if (r[k] !== undefined) merged[k] = r[k];
+      merged.d = { ...r.d, ...(have.d || {}) }; // scores already there stay
+      out.set(r.key, merged);
+    }
+  }
+  return [...out.values()];
+}
 let keyInfo = { at: 0, v: null };
 async function getKeyInfo() {
   const k = process.env.OPENROUTER_API_KEY; if (!k) return null;
@@ -405,8 +423,7 @@ async function handleApi(u, req, res) {
     if (!Array.isArray(recs) || recs.length > 300) return send(res, 400, { code: "bad_request", message: "Send between 1 and 300 records." });
     for (const r of recs) if (!r || typeof r.key !== "string" || r.key.length > 300 || typeof r.cond !== "string" || typeof r.tier !== "string" || !Number.isFinite(r.run) || typeof r.ok !== "boolean" || JSON.stringify(r).length > 300000) return send(res, 400, { code: "bad_request", message: "A record is malformed." });
     if (!recs.length) return send(res, 200, { next: store.seq, epoch: store.epoch });
-    // A reader adds results; a finished one that is already saved stays as it is (an unscored one may still get its score).
-    store.upsert(reader ? recs.filter(r => { const have = store.res.get(r.key); return !have || !have.r.ok || have.r.unscored; }) : recs);
+    store.upsert(reader ? readerRecords(recs) : recs);
     return send(res, 200, { next: store.seq, epoch: store.epoch });
   }
   if (u === "/api/results/clear" && m === "POST") {

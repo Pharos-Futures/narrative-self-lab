@@ -76,7 +76,7 @@ test("a reader adds results but does not replace finished ones", async () => {
   const r = await site("/api/results", body("POST", { records: ["done", "unscored", "failed", "new"].map(k => rec(k, { q: { x: "second" } })) }));
   assert.equal(r.status, 200);
   assert.equal((await saved("done")).q.x, "first");
-  for (const k of ["unscored", "failed", "new"]) assert.equal((await saved(k)).q.x, "second", k);
+  for (const k of ["failed", "new"]) assert.equal((await saved(k)).q.x, "second", k);
   await own("/api/results", body("POST", { records: [rec("done", { q: { x: "owner" } })] }));
   assert.equal((await saved("done")).q.x, "owner"); // the owner still can
 });
@@ -89,4 +89,19 @@ test("no key, or a short one: the prefix does not exist", async () => {
       assert.equal(r.status, 302); assert.equal(r.headers.get("location"), "/login"); // an unknown path, signed out
     }
   }
+});
+
+test("a reader can score a saved answer but not alter it, even within one batch", async () => {
+  await own("/api/results", body("POST", { records: [rec("s1", { unscored: true, d: { rate: { choice: "3" } } }), rec("s2", { unscored: true })] }));
+  await site("/api/results", body("POST", { records: [
+    rec("s1", { cond: "forged", q: { x: "forged" }, d: { self: { choice: "a" }, rate: { choice: "5" } }, unscored: false, scoredBy: "c/d" }),
+    rec("s2", { q: { x: "forged" }, unscored: true }), rec("s2", { ok: false }),
+    rec("n1"), rec("n1", { q: { x: "again" } })] }));
+  const s1 = await saved("s1");
+  assert.equal(s1.q.x, "first"); assert.equal(s1.cond, "none"); assert.equal(s1.unscored, false); assert.equal(s1.scoredBy, "c/d");
+  assert.deepEqual(s1.d, { rate: { choice: "3" }, self: { choice: "a" } });
+  assert.deepEqual(await saved("s2"), rec("s2", { unscored: true }));
+  assert.equal((await saved("n1")).q.x, "first");
+  await site("/api/results", body("POST", { records: [rec("s1", { d: { self: { choice: "b" } } })] }));
+  assert.equal((await saved("s1")).d.self.choice, "a"); // scored now, so finished
 });
