@@ -5,7 +5,8 @@
   "description": "Arc: same history, different story. Exploration tool for the Pharos essay on temporality, narrative and the artificial self.",
   "scripts": {
     "start": "node server.mjs",
-    "smoke": "node smoke.mjs"
+    "smoke": "node smoke.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "engines": {
     "node": ">=20"

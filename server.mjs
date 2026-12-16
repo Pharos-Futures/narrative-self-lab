@@ -24,6 +24,17 @@ if (!PASSCODE) { console.error("APP_PASSCODE is not set. Refusing to start: a pu
 if (PASSCODE.length < 12 || new Set(PASSCODE).size < 6) { console.error("APP_PASSCODE is too weak: use at least 12 characters with at least 6 different ones (a long random one, e.g. `openssl rand -base64 24`). Refusing to start."); process.exit(1); }
 if (PASSCODE.length < 20) console.warn("Warning: APP_PASSCODE is under 20 characters. A random 24+ character value is recommended.");
 
+/* ---- served inside the project site ----
+   A private project site serves Arc at /apps/arc/ behind its own password: it checks its session, then passes each request
+   on with X-Arc-Key. With ARC_PROXY_KEY set to the same value, such a request is signed in as a site reader. Readers see the
+   whole lab and can run experiments under the same daily cap, but cannot clear or replace what is saved or change the shared
+   settings. Without the variable (or with a short one) the prefix does not exist. The app at its own address is unchanged. */
+const SITE_PREFIX = "/apps/arc";
+const SITE_KEY = (process.env.ARC_PROXY_KEY || "").trim();
+const SITE_ON = SITE_KEY.length >= 24;
+if (SITE_KEY && !SITE_ON) console.warn("ARC_PROXY_KEY is under 24 characters, so it is ignored: Arc is not served at " + SITE_PREFIX + ".");
+const READER_REFUSED = "Site readers cannot do this. Sign in at Arc's own address to clear results, delete experiments or change settings.";
+
 const sample = createSampler(() => process.env.OPENROUTER_API_KEY);
 
 /* ---- the shared lab: settings, results, saved experiments ---- */
@@ -160,7 +171,7 @@ function parseSession(req) {
   if (revoked.has(id)) return null;
   return { id, exp: Number(exp) };
 }
-const hasSession = req => !!parseSession(req);
+const hasSession = req => req.siteReader === true || !!parseSession(req);
 function revoke(req) {
   const now = Date.now();
   for (const [k, v] of revoked) if (v < now) revoked.delete(k);
@@ -322,6 +333,24 @@ function validSettings(b) {
   if (b.maxTokens !== undefined) { if (!okNum(b.maxTokens, 1000, 32000)) return "Max output tokens must be between 1000 and 32000."; out.maxTokens = Math.round(b.maxTokens); }
   return out;
 }
+/* What a site reader may write: new results and replacements for failed ones. A saved answer stays as it is; if it has no score
+   yet, only the score is taken from the request. Within one batch the first record for a key counts. */
+const SCORE_FIELDS = ["d", "scoredBy", "selfScored", "xcost"];
+function readerRecords(recs) {
+  const out = new Map();
+  for (const r of recs) {
+    if (out.has(r.key)) continue;
+    const have = store.res.get(r.key)?.r;
+    if (!have || !have.ok) out.set(r.key, r);
+    else if (have.unscored && r.ok && !r.unscored && r.d && typeof r.d === "object") {
+      const merged = { ...have, unscored: false };
+      for (const k of SCORE_FIELDS) if (r[k] !== undefined) merged[k] = r[k];
+      merged.d = { ...r.d, ...(have.d || {}) }; // scores already there stay
+      out.set(r.key, merged);
+    }
+  }
+  return [...out.values()];
+}
 let keyInfo = { at: 0, v: null };
 async function getKeyInfo() {
   const k = process.env.OPENROUTER_API_KEY; if (!k) return null;
@@ -335,8 +364,10 @@ async function getKeyInfo() {
   keyInfo = { at: Date.now(), v }; return v;
 }
 async function handleApi(u, req, res) {
-  const m = req.method;
-  if (u === "/api/config" && m === "GET") return send(res, 200, { server: true });
+  const m = req.method, reader = req.siteReader === true;
+  if (reader && ((u === "/api/settings" && m !== "GET") || u === "/api/results/clear" || (u === "/api/experiments" && m === "DELETE")))
+    return send(res, 403, { code: "read_only", message: READER_REFUSED });
+  if (u === "/api/config" && m === "GET") return send(res, 200, { server: true, reader });
   if (u === "/api/check" && m === "GET") { rollDay(); return send(res, 200, { ok: true, budget: budget() }); }
   if (u === "/api/status" && m === "GET") {
     rollDay(); await loadCatalog();
@@ -392,7 +423,8 @@ async function handleApi(u, req, res) {
     if (!Array.isArray(recs) || recs.length > 300) return send(res, 400, { code: "bad_request", message: "Send between 1 and 300 records." });
     for (const r of recs) if (!r || typeof r.key !== "string" || r.key.length > 300 || typeof r.cond !== "string" || typeof r.tier !== "string" || !Number.isFinite(r.run) || typeof r.ok !== "boolean" || JSON.stringify(r).length > 300000) return send(res, 400, { code: "bad_request", message: "A record is malformed." });
     if (!recs.length) return send(res, 200, { next: store.seq, epoch: store.epoch });
-    store.upsert(recs); return send(res, 200, { next: store.seq, epoch: store.epoch });
+    store.upsert(reader ? readerRecords(recs) : recs);
+    return send(res, 200, { next: store.seq, epoch: store.epoch });
   }
   if (u === "/api/results/clear" && m === "POST") {
     let b; try { b = await bigJson(req, 2000); } catch { b = null; }
@@ -404,6 +436,7 @@ async function handleApi(u, req, res) {
     let b; try { b = await bigJson(req, 8e6); } catch (e) { return send(res, e.status || 400, { code: "bad_request", message: "Invalid or too large request." }); }
     const e = b && b.experiment;
     if (!e || typeof e.id !== "string" || e.id.length > 80 || typeof e.name !== "string") return send(res, 400, { code: "bad_request", message: "Experiment malformed." });
+    if (reader && store.exps.some(x => x.id === e.id)) return send(res, 403, { code: "read_only", message: READER_REFUSED });
     store.saveExp(e); return send(res, 200, { ok: true });
   }
   if (u === "/api/experiments" && m === "DELETE") {
@@ -430,7 +463,16 @@ function serveStatic(req, res) {
 const OPEN_FILES = new Set(["/login", "/login.html", "/login.js"]);
 const server = http.createServer(async (req, res) => {
   try {
-    const u = new URL(req.url, "http://x").pathname;
+    let u = new URL(req.url, "http://x").pathname;
+    if (SITE_ON && (u === SITE_PREFIX || u.startsWith(SITE_PREFIX + "/"))) {
+      if (!crypto.timingSafeEqual(sha(req.headers["x-arc-key"] || ""), sha(SITE_KEY))) return send(res, 401, { code: "not_granted", message: "Open Arc from the project site." });
+      const query = new URL(req.url, "http://x").search;
+      u = u.slice(SITE_PREFIX.length);
+      // The page uses relative URLs, which only resolve below the slash; and the site does the signing in, so there is no login page here.
+      if (!u || OPEN_FILES.has(u)) { res.writeHead(303, { location: SITE_PREFIX + "/", "cache-control": "no-store" }); return res.end(); }
+      if (u === "/api/login" || u === "/api/logout") return send(res, 404, { message: "Not found" });
+      req.url = u + query; req.siteReader = true;
+    }
     if (u === "/healthz") return send(res, 200, { ok: true });
     if (u === "/api/login" && req.method === "POST") return await handleLogin(req, res);
     if (u === "/api/logout" && req.method === "POST") { revoke(req); return send(res, 200, { ok: true }, { "set-cookie": cookie(req, "", 0) }); }

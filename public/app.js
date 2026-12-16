@@ -2,14 +2,15 @@
 /* ---------- run engine ---------- */
 let sampleFn=null, running=false, abortCtl=null, runMsg="", progTimer=null;
 let SERVER=null, BUDGET=null;
+const READER=()=>!!(SERVER&&SERVER.reader); // opened inside the project site: can run and read, cannot clear, replace or change settings
 function makeServerSample(){
   return async function(prompt,opts){
     opts=opts||{};
-    const r=await fetch("/api/sample",{method:"POST",headers:{"content-type":"application/json"},
+    const r=await fetch("api/sample",{method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({prompt,model:opts.modelTier,maxTokens:opts.maxTokens,tag:opts.tag}),signal:opts.signal});
     const j=await r.json().catch(()=>({}));
     if(j.budget){BUDGET=j.budget;renderBudget();}
-    if(r.status===401){location.href="/login";}
+    if(r.status===401){location.href="login";}
     if(!r.ok)throw Object.assign(new Error(j.message||("HTTP "+r.status)),{code:j.code||(r.status===401?"not_granted":"error"),usage:j.usage});
     return j;
   };
@@ -37,10 +38,10 @@ function getStory(job){
   if(IS_ARTIFACT)return Promise.reject(Object.assign(new Error("Writing a fresh story needs the server, which this view does not have."),{code:"story_failed"}));
   const key=job.c.plot+"|"+job.r+"|"+hashOf(JSON.stringify(S.history));
   if(!storyCache.has(key)){
-    const p=fetch("/api/story",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({plot:job.c.plot,run:job.r,events:S.history})}).then(async r=>{
+    const p=fetch("api/story",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({plot:job.c.plot,run:job.r,events:S.history})}).then(async r=>{
       const j=await r.json().catch(()=>({}));
       if(j.budget){BUDGET=j.budget;renderBudget();}
-      if(r.status===401){location.href="/login";}
+      if(r.status===401){location.href="login";}
       if(!r.ok)throw Object.assign(new Error(j.message||("HTTP "+r.status)),{code:j.code||"error"});
       return j;});
     storyCache.set(key,p);p.catch(()=>{});
@@ -250,8 +251,8 @@ function renderKeybar(){
   el.style.display="block";
   if(!SERVER){el.replaceChildren(h("div",{class:"notice",style:"margin:6px 0"},"No server found, so runs are unavailable. Start the app with its server (see README)."));return;}
   el.replaceChildren(h("div",{class:"keyrow"},h("span",{class:"ok"},"● Signed in"),h("span",{id:"budget",class:"hint",style:"margin:0"}),h("span",{id:"sync",class:"hint",style:"margin:0"}),
-    h("button",{class:"link",onclick:async()=>{try{await fetch("/api/logout",{method:"POST"});}catch(e){}location.href="/login";}},"Sign out")));
-  fetch("/api/check").then(async r=>{if(r.status===401){location.href="/login";}else if(r.ok){const j=await r.json();BUDGET=j.budget;renderBudget();}}).catch(()=>{});
+    READER()?null:h("button",{class:"link",onclick:async()=>{try{await fetch("api/logout",{method:"POST"});}catch(e){}location.href="login";}},"Sign out")));
+  fetch("api/check").then(async r=>{if(r.status===401){location.href="login";}else if(r.ok){const j=await r.json();BUDGET=j.budget;renderBudget();}}).catch(()=>{});
 }
 function renderNav(){
   const n=$("#nav");n.replaceChildren(...VIEWS.map(([id,l])=>h("button",{role:"tab","aria-selected":String(view===id),onclick:()=>{view=id;location.hash=id;renderView();}},l)));
@@ -402,12 +403,12 @@ function viewRun(m){
     h("p",{class:"hint"},"Projection uses the rates on the Cost tab and assumes about 2,500 output tokens per call (thinking included) until a real run replaces that with measured usage."),
     tiers.length===0?h("div",{class:"notice"},"Choose at least one model on the Settings page."):null,
     h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"},
-      h("button",{class:"btn primary",disabled:running||!tiers.length,onclick:()=>runAll(false)},"Run all"),
+      READER()?null:h("button",{class:"btn primary",disabled:running||!tiers.length,onclick:()=>runAll(false)},"Run all"),
       h("button",{class:"btn",disabled:running||!tiers.length,onclick:()=>runAll(true)},"Run missing / failed"),
       h("button",{class:"btn",disabled:running||!tiers.length||S.runs>=20,title:"Adds five more runs of every condition and runs only the new ones, so you can see whether the findings repeat",onclick:()=>{S.runs=Math.min(20,S.runs+5);save();runAll(true);}},"Add 5 more runs and run them"),
       h("button",{class:"btn",disabled:!running,onclick:()=>{abortCtl&&abortCtl.abort();}},"Stop"),
       IS_ARTIFACT?null:h("button",{class:"btn",disabled:!RES.length,onclick:exportResults},"Download results (JSON)"),
-      h("button",{class:"btn",disabled:running,onclick:async()=>{if(confirm("Clear ALL results in the shared lab, for everyone who uses it? A snapshot is saved first (Compare → Experiments), and your own summaries and cost log are cleared too.")){snapshotCurrent("Saved before clearing, "+new Date().toISOString().slice(0,16).replace("T"," "));await labSyncExps();try{await labClear();}catch(e){alert("Could not clear: "+e.message);return;}SUMS={};CROSS=null;CALLS=[];save();renderView();}}},"Clear results")),
+      READER()?null:h("button",{class:"btn",disabled:running,onclick:async()=>{if(confirm("Clear ALL results in the shared lab, for everyone who uses it? A snapshot is saved first (Compare → Experiments), and your own summaries and cost log are cleared too.")){snapshotCurrent("Saved before clearing, "+new Date().toISOString().slice(0,16).replace("T"," "));await labSyncExps();try{await labClear();}catch(e){alert("Could not clear: "+e.message);return;}SUMS={};CROSS=null;CALLS=[];save();renderView();}}},"Clear results")),
     (()=>{const n=RES.filter(r=>r.ok&&r.unscored).length;return n?h("p",{class:"hint",style:"margin:8px 0 0"},n+" answer"+(n===1?" has":"s have")+" no score yet. “Run missing / failed” scores "+(n===1?"it":"them")+" without asking the AI again."):null;})(),
     h("div",{id:"runmsg",class:"warn",style:"margin-top:8px"},runMsg),
     h("div",{id:"progress",style:"margin-top:12px"})));
@@ -796,7 +797,7 @@ const IDEAS=[
 function setUpIdea(i){
   if(i.clear&&RES.some(r=>r.ok)){snapshotCurrent("Saved before: "+i.t);RES=[];SUMS={};CROSS=null;}
   i.apply();save();
-  runMsg=`Set up: ${i.t} ${i.clear?"Your earlier results were saved first (Compare → Experiments). ":""}Now click “Run ${i.clear?"all":"missing / failed"}”.`;
+  runMsg=`Set up: ${i.t} ${i.clear?"Your earlier results were saved first (Compare → Experiments). ":""}Now click “Run ${i.clear&&!READER()?"all":"missing / failed"}”.`;
   view="run";location.hash="run";renderView();
 }
 function ideasCard(){
@@ -1113,7 +1114,7 @@ function cmpExperiments(m){
     EXPS.length?h("table",{style:"margin-top:12px"},h("tr",{},h("th",{},"Name"),h("th",{},"Saved"),h("th",{},"Set-up"),h("th",{},"Results"),h("th",{},"")),
       EXPS.map(e=>h("tr",{},h("td",{},e.name),h("td",{class:"mono"},new Date(e.savedAt).toISOString().slice(0,16).replace("T"," ")),h("td",{class:"hint"},e.meta||""),
         h("td",{class:"mono"},e.RES.filter(r=>r.ok).length),
-        h("td",{},h("button",{class:"btn",onclick:()=>{if(confirm("Delete the saved experiment “"+e.name+"”?")){EXPS=EXPS.filter(x=>x!==e);saveExps();renderView();}}},"Delete"))))):h("p",{class:"hint",style:"margin-bottom:0"},"Nothing saved yet.")));
+        h("td",{},READER()?null:h("button",{class:"btn",onclick:()=>{if(confirm("Delete the saved experiment “"+e.name+"”?")){EXPS=EXPS.filter(x=>x!==e);saveExps();renderView();}}},"Delete"))))):h("p",{class:"hint",style:"margin-bottom:0"},"Nothing saved yet.")));
   if(!EXPS.length&&!RES.some(r=>r.ok))return;
   expOverview(m);
   const opts=["current",...EXPS.map(e=>e.id)];
@@ -1278,7 +1279,7 @@ function viewSettings(m){
     if(k&&k.valid)conn.push(h("p",{class:"hint",style:"margin:0 0 6px"},"Spent on this key: $"+(+k.usage||0).toFixed(2)+(k.limit!=null?" of its $"+(+k.limit).toFixed(2)+" limit · $"+(+k.remaining).toFixed(2)+" left":" · no limit set on the key (consider adding one in OpenRouter)")+"."));
   }
   conn.push(h("div",{style:"display:flex;gap:8px;align-items:center;flex-wrap:wrap"},
-    h("button",{class:"btn",disabled:!st||!st.keySet,onclick:async e=>{e.target.disabled=true;testMsg="Testing…";go();try{testMsg=await api("/api/test",{method:"POST"});}catch(x){testMsg={ok:false,message:x.message};}await labStatus();go();}},"Test every model"),
+    h("button",{class:"btn",disabled:!st||!st.keySet,onclick:async e=>{e.target.disabled=true;testMsg="Testing…";go();try{testMsg=await api("api/test",{method:"POST"});}catch(x){testMsg={ok:false,message:x.message};}await labStatus();go();}},"Test every model"),
     h("button",{class:"btn",onclick:async()=>{await labStatus();await labLoadModels();go();}},"Refresh"),
     typeof testMsg==="string"?h("span",{class:"hint"},testMsg):(testMsg&&!testMsg.results?h("span",{class:"bad"},"✗ "+(testMsg.message||"Test failed")):null)));
   if(testMsg&&testMsg.results&&testMsg.results.length)conn.push(h("table",{class:"grid",style:"margin-top:8px"},h("tbody",{},testMsg.results.map(r=>h("tr",{},h("td",{},h("b",{},modelName(r.model)),r.role==="summary"?h("span",{class:"hint"}," (summary model)"):null),h("td",{class:r.ok?"ok":"bad"},r.ok?"✓ answered in "+(r.ms/1000).toFixed(1)+" s":"✗ "+r.message))))));
@@ -1330,18 +1331,18 @@ function viewSettings(m){
 
   /* shared lab storage */
   const store=[h("h2",{},"The shared lab")];
-  store.push(h("p",{class:"hint"},"Results, saved experiments and these settings are kept on the server, so everyone who signs in with the password sees the same ones, and runs started in one browser show up in the others within a few seconds. Anyone signed in can run experiments, change these settings and clear results. Your set-up on the Setup tab (stories, history, questions) stays in your own browser."));
+  store.push(h("p",{class:"hint"},"Results, saved experiments and these settings are kept on the server, so everyone who signs in with the password sees the same ones, and runs started in one browser show up in the others within a few seconds. "+(READER()?"From the project site you can run experiments and save them; results that are already saved stay as they are.":"Anyone signed in can run experiments, change these settings and clear results.")+" Your set-up on the Setup tab (stories, history, questions) stays in your own browser."));
   if(st)store.push(h("p",{style:"margin:6px 0"},st.persistent?h("span",{class:"ok"},"● Saved permanently. "):h("span",{class:"bad"},"● Not permanent yet. "),`${st.results} results and ${st.experiments} saved experiment${st.experiments===1?"":"s"} are stored.`));
   if(st&&!st.persistent)store.push(h("div",{class:"notice"},h("b",{},"Everything is lost whenever the app is redeployed or restarted, until you add a Volume. "),"In Railway: open the app service → Settings (or right-click the service on the canvas) → add a Volume, with the mount path /data. Railway tells the app where it is automatically; nothing else to set. Volumes cost about $0.15 per GB per month, and this lab uses a few megabytes. After adding it, Railway redeploys the app."));
   m.append(h("section",{class:"card"},store));
 
   m.append(h("div",{style:"display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 24px"},
-    h("button",{class:"btn primary",disabled:!dirty,onclick:async e=>{e.target.disabled=true;try{await labSaveSettings({models:SET.models,summarizer:SET.summarizer,thinking:SET.thinking||"",judge2:SET.judge2||"",writer:SET.writer,budgetUsd:SET.budgetUsd,maxConcurrent:SET.maxConcurrent,maxTokens:SET.maxTokens});setMsg="Saved. The new settings apply to every user.";SET=null;await labStatus();}catch(x){setMsg="Not saved: "+x.message;}go();}},"Save settings"),
+    READER()?h("span",{class:"hint"},"You opened Arc from the project site, so these settings are for reading. They can be changed at Arc’s own address."):h("button",{class:"btn primary",disabled:!dirty,onclick:async e=>{e.target.disabled=true;try{await labSaveSettings({models:SET.models,summarizer:SET.summarizer,thinking:SET.thinking||"",judge2:SET.judge2||"",writer:SET.writer,budgetUsd:SET.budgetUsd,maxConcurrent:SET.maxConcurrent,maxTokens:SET.maxTokens});setMsg="Saved. The new settings apply to every user.";SET=null;await labStatus();}catch(x){setMsg="Not saved: "+x.message;}go();}},"Save settings"),
     dirty?h("button",{class:"btn",onclick:()=>{SET=null;setMsg="";go();}},"Undo changes"):null,
     h("span",{class:setMsg.startsWith("Not")?"bad":"ok"},dirty&&!setMsg.startsWith("Not")?"You have unsaved changes.":setMsg)));
 }
 
 renderView();
 if(!IS_ARTIFACT){
-  fetch("/api/config").then(r=>r.ok?r.json():null).then(j=>{SERVER=j&&j.server?j:null;}).catch(()=>{SERVER=null;}).then(async()=>{if(SERVER){try{await labBoot();}catch(e){LAB.error=e.message;}}renderKeybar();renderView();renderSync();});
+  fetch("api/config").then(r=>r.ok?r.json():null).then(j=>{SERVER=j&&j.server?j:null;}).catch(()=>{SERVER=null;}).then(async()=>{if(SERVER){try{await labBoot();}catch(e){LAB.error=e.message;}}renderKeybar();renderView();renderSync();});
 }else renderKeybar();

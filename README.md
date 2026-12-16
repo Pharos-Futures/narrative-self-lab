@@ -17,6 +17,8 @@ A small Node server (`server.mjs`) serves the page, makes the model calls throug
 - Models: any models OpenRouter lists, chosen on the **Settings** page (up to six in focus; the defaults are `anthropic/claude-sonnet-5.5`, `google/gemini-3.1-flash-lite`, `openai/gpt-6.2-sol-pro`). Every result is stamped with the exact model id that made it, so changing the list never mixes results. No sampling parameters are sent, so each model runs at its own defaults. A refusal or content-filter stop is recorded as a failed run (with the provider's reason, e.g. `SAFETY`) and is never retried on another model.
 - The shared lab: results, saved experiments and the Settings are stored under `DATA_DIR`, so everyone who signs in sees the same ones and runs show up in other browsers within seconds. On Railway add a **Volume** (mount path `/data`); Railway exposes it to the app as `RAILWAY_VOLUME_MOUNT_PATH`, which the app uses automatically. Without a Volume the data is lost on every redeploy, and the Settings page says so. Anyone with the password can run experiments, change settings and clear results. A person's set-up on the Setup tab (stories, history, questions) stays in their own browser. **Download results (JSON)** on the Run tab keeps a copy.
 
+- Inside a project site: a private site can serve Arc at `/apps/arc/` behind its own password and passes requests on with an `X-Arc-Key` header. This works only when `ARC_PROXY_KEY` (24+ random characters, the same value as the site sends) is set; otherwise the prefix does not exist. Such requests are signed in as **site readers**: they see the whole lab and can run and save experiments under the same daily cap, but the server refuses to clear results, delete or replace saved experiments, replace finished results, or change the shared settings. The page uses relative URLs so that it works at both addresses: keep new `fetch` paths relative (`api/…`, not `/api/…`).
+
 | Path | What |
 |---|---|
 | `server.mjs` | Server: login, session, spend cap, model proxy, story writing and checking, static files |
@@ -25,6 +27,7 @@ A small Node server (`server.mjs`) serves the page, makes the model calls throug
 | `lib/plots.mjs` | The seven plots, the story writer's and checker's prompts, and the quick checks a telling must pass |
 | `public/` | The page: `index.html`, `core.js` (plots, questions, the handover, prompts, scoring, parsing), `lab.js` (talks to the shared lab), `app.js` (runs, views, settings), `login.html`, `login.js` |
 | `smoke.mjs` | Real-API smoke test |
+| `test/site-proxy.test.mjs` | `npm test`: access through the project site (no model calls) |
 
 
 ## Deploy on Railway, step by step
